@@ -194,7 +194,9 @@ def stale_dashboards(headers):
     """
     if DASHBOARD_STALE_DAYS <= 0:
         return []
-    found = search(f'is:issue is:open in:title "Renovate Dependency Dashboard" user:{GITHUB_OWNER}', headers)
+    # Renovate skips archived repositories, so their dashboards never change.
+    query = f'is:issue is:open in:title "Renovate Dependency Dashboard" user:{GITHUB_OWNER} archived:false'
+    found = search(query, headers)
     items = []
     for issue in found:
         if issue["title"] != DASHBOARD_TITLE or not AWAITING.search(issue["body"] or ""):
@@ -251,9 +253,9 @@ def forgejo_api():
 
 
 def github():
-    """Open PRs by the Renovate app in GITHUB_OWNER's repositories, private ones included, and stale dashboards."""
+    """Open PRs by the Renovate app in GITHUB_OWNER's unarchived repositories, private ones included, and stale dashboards."""
     headers = github_headers()
-    prs = search(f"is:pr is:open author:app/renovate user:{GITHUB_OWNER}", headers)
+    prs = search(f"is:pr is:open author:app/renovate user:{GITHUB_OWNER} archived:false", headers)
     items = []
     for pr in prs:
         if pr.get("draft"):

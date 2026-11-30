@@ -13,10 +13,10 @@ from renovate_alert import needs_you as ny
 GH = "https://api.github.com"
 GL = "https://gitlab.example/api/v4"
 FJ = "https://forgejo.example/api/v1"
-SEARCH = f"{GH}/search/issues?q=is%3Apr%20is%3Aopen%20author%3Aapp/renovate%20user%3Aowner&per_page=100&page=1"
+SEARCH = f"{GH}/search/issues?q=is%3Apr%20is%3Aopen%20author%3Aapp/renovate%20user%3Aowner%20archived%3Afalse&per_page=100&page=1"
 DASHBOARD_SEARCH = (
     f"{GH}/search/issues?q=is%3Aissue%20is%3Aopen%20in%3Atitle%20%22Renovate%20Dependency%20Dashboard%22"
-    "%20user%3Aowner&per_page=100&page=1"
+    "%20user%3Aowner%20archived%3Afalse&per_page=100&page=1"
 )
 DASHBOARD_TITLE = "🤖 Renovate Dependency Dashboard"
 AWAITING_BODY = """This issue lists Renovate updates and detected dependencies.
