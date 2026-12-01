@@ -1,6 +1,18 @@
 # renovate-alert
 
 [![CI](https://github.com/mbologna/renovate-alert/actions/workflows/ci.yml/badge.svg)](https://github.com/mbologna/renovate-alert/actions/workflows/ci.yml)
+[![coverage gate](https://img.shields.io/badge/coverage%20gate-%E2%89%A597%25-brightgreen)](pyproject.toml)
+[![release](https://img.shields.io/github/v/release/mbologna/renovate-alert?sort=semver)](https://github.com/mbologna/renovate-alert/releases)
+[![Python](https://img.shields.io/badge/python-%E2%89%A53.15-blue?logo=python&logoColor=white)](pyproject.toml)
+[![image](https://img.shields.io/badge/image-ghcr.io%2Fmbologna%2Frenovate--alert-blue?logo=docker&logoColor=white)](https://github.com/mbologna/renovate-alert/pkgs/container/renovate-alert)
+[![uv](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/uv/main/assets/badge/v0.json)](https://github.com/astral-sh/uv)
+[![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+[![Checked with mypy](https://www.mypy-lang.org/static/mypy_badge.svg)](https://mypy-lang.org/)
+[![security: bandit](https://img.shields.io/badge/security-bandit-yellow.svg)](https://github.com/PyCQA/bandit)
+[![pre-commit](https://img.shields.io/badge/pre--commit-enabled-brightgreen?logo=pre-commit)](https://github.com/pre-commit/pre-commit)
+[![Renovate](https://img.shields.io/badge/renovate-enabled-brightgreen?logo=renovatebot)](https://docs.renovatebot.com/)
+[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-%23FE5196?logo=conventionalcommits&logoColor=white)](https://www.conventionalcommits.org/)
+[![Copier](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/copier-org/copier/master/img/badge/badge-grayscale-inverted-border-orange.json)](https://github.com/mbologna/python-app-template)
 
 renovate-alert is a daily check for a self-hosted
 [Renovate](https://docs.renovatebot.com/) that reports the failures Renovate
@@ -164,10 +176,11 @@ The code is a Python 3.15 package in `src/renovate_alert/`, managed with
 
 ```sh
 uv sync
-uv run pytest --cov    # fails below fail_under (97%) in pyproject.toml
+uv run pytest --cov               # fails below fail_under (97%) in pyproject.toml
 uv run ruff check . && uv run ruff format --check .
-uv run pre-commit install
+uv run pre-commit install         # the same checks before each commit
 uv run pre-commit run --all-files
+docker build -t renovate-alert .
 ```
 
 The [pre-commit](https://pre-commit.com/) hooks run
@@ -180,16 +193,21 @@ and [pip-audit](https://github.com/pypa/pip-audit) through
 workflow, then builds, smoke-tests and scans the image with its `docker-ci`
 workflow.
 
-Dependencies resolve only to releases at least 7 days old (`exclude-newer`, uv
-0.12.12 or later); a newer CVE fix needs a temporary `exclude-newer-package`
-entry, then `uv lock`. Pull requests merge with a merge
-commit, and every commit subject must follow
-[Conventional Commits](https://www.conventionalcommits.org/); they decide the
-next release ([Versioning](#versioning)).
+Dependencies resolve only to releases at least 7 days old (`exclude-newer`
+in `pyproject.toml`, uv 0.12.12 or later), and the image installs exactly
+what `uv.lock` pins. To take a CVE fix released less than 7 days ago, add
+the package to `exclude-newer-package` as `<name> = false`, run `uv lock`,
+and remove the entry once the release is a week old.
 
-The project skeleton comes from the [Copier](https://copier.readthedocs.io/)
-template [python-app-template](https://github.com/mbologna/python-app-template);
-see [AGENTS.md](AGENTS.md) for the conventions.
+Pull requests merge with a merge commit, and every commit subject must
+follow [Conventional Commits](https://www.conventionalcommits.org/); they
+decide the next release ([Versioning](#versioning)).
+
+The skeleton (Dockerfile, CI, lint and test configuration) comes from the
+[Copier](https://copier.readthedocs.io/) template
+[python-app-template](https://github.com/mbologna/python-app-template);
+Renovate proposes its updates as pull requests. See [AGENTS.md](AGENTS.md)
+for the conventions.
 
 ## Why not an existing tool
 
@@ -209,12 +227,16 @@ Checked 2026-11-23.
 ## Versioning
 
 Releases follow SemVer: [auto-release](https://github.com/mbologna/auto-release)
-tags `vX.Y.Z` from the Conventional Commit types (`feat` minor; `fix`, `perf`,
-`revert` patch; a breaking change major) on CI's Monday schedule, or on a push
-to `main` for a CVE fix. Only the tag builds publish the image, as `X.Y.Z`,
-`X.Y` and `latest`. `pyproject.toml`'s version stays `0.0.0`. See the
+tags `vX.Y.Z` from the Conventional Commit types (`feat` minor; `fix`,
+`perf`, `revert` patch; a breaking change major). A weekly CI run (Monday
+06:00 UTC) tags the next version when such a commit landed, or a
+maintenance patch when dependency updates are waiting; a CVE fix releases
+on the push that brings it. Only a tag builds and pushes the image, as
+`X.Y.Z`, `X.Y` and `latest`, with the version in its
+`org.opencontainers.image.version` label. `version` in `pyproject.toml` is a
+placeholder and stays `0.0.0`. See the
 [versioning standard](https://github.com/mbologna/.github/blob/main/VERSIONING.md).
 
 ## Licence
 
-[MIT](LICENSE).
+MIT: see [LICENSE](LICENSE).
