@@ -1,6 +1,6 @@
 # Upkeep checks
 
-Four optional checks add entries to the [needs-you](needs-you.md) message,
+Five optional checks add entries to the [needs-you](needs-you.md) message,
 under its rules: an entry is sent when it first appears or gains a new reason,
 and again in the Monday reminder while it lasts. A number that merely changes
 (more minutes used, a token a day closer to expiry) is no news. Each is off
@@ -40,6 +40,34 @@ namespace. It skips, sending nothing, when:
   skipped: no storage statistics (the token's user must own the namespace).`
 
 A namespace that GraphQL can't find counts as a failed read.
+
+## GitHub usage
+
+`GITHUB_USAGE=on` lists the Actions minutes `GITHUB_OWNER`'s private
+repositories have used this month, against `GITHUB_MINUTES_QUOTA` (default
+2000, the Free plan's included minutes), and the same projected linearly to the
+end of the month, with the same thresholds and wait as the GitLab minutes:
+`GITHUB_MINUTES_WARN` (75), `GITHUB_MINUTES_PROJECTED_WARN` (100) and
+`GITHUB_MINUTES_PROJECT_AFTER_DAYS` (7). Public repositories' minutes are free
+and not counted. With a $0 spending limit GitHub doesn't start a private
+repository's jobs once the minutes are used up, so this is the warning before
+CI stops. The entry, and the line the run prints, name the three private
+repositories that used the most. The entry links the account's billing usage
+page.
+
+The minutes come from GitHub's billing usage report
+(`GET /users/{owner}/settings/billing/usage?year=&month=`, the rows with
+product `actions` and unit `Minutes`; quantities are billed minutes). Its
+rows name repositories without their visibility, so the private ones are those
+`GET /user/repos?visibility=private&affiliation=owner` lists, archived ones
+included; a private repository deleted after its runs is missed. It works for a
+user account, not an organization. The check needs `GITHUB_TOKEN` and
+`GITHUB_OWNER`, and the token must be the owner's and read billing: on a
+fine-grained token the account permission Plan set to read, on a classic token
+the `user` scope. It skips, sending nothing, when the report answers HTTP 401,
+403 or 404, with `GitHub usage skipped: the billing usage report answered HTTP
+<code>; GITHUB_TOKEN needs the account's Plan read permission (fine-grained) or
+the user scope (classic).`
 
 ## Token expiry
 

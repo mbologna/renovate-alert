@@ -15,9 +15,10 @@ reminder while the list is not empty. What was last sent is kept in
 STATE_DIR (default LOG_DIR)/needs-you-state.json, keyed by PR URL and reason, so a PR that merely
 stays open is not repeated, and one that goes away and comes back is.
 
-Four optional checks, each off unless switched on, add entries to the same
+Five optional checks, each off unless switched on, add entries to the same
 message with the same rules: GitLab CI minutes and project storage near the
-quota (GITLAB_USAGE), forge tokens close to expiry (TOKEN_EXPIRY), GitHub
+quota (GITLAB_USAGE), GitHub Actions minutes of the private repositories near
+the included minutes (GITHUB_USAGE), forge tokens close to expiry (TOKEN_EXPIRY), GitHub
 workflows disabled for inactivity (DISABLED_WORKFLOWS), and every fourth
 Monday the version holds (packageRules with allowedVersions) of a Renovate
 config, so none is forgotten (VERSION_HOLDS).
@@ -73,6 +74,15 @@ GITLAB_MINUTES_PROJECTED_WARN = int(os.environ.get("GITLAB_MINUTES_PROJECTED_WAR
 GITLAB_MINUTES_PROJECT_AFTER_DAYS = int(os.environ.get("GITLAB_MINUTES_PROJECT_AFTER_DAYS") or 7)
 GITLAB_STORAGE_LIMIT_GIB = float(os.environ.get("GITLAB_STORAGE_LIMIT_GIB") or 10)
 GITLAB_STORAGE_WARN = int(os.environ.get("GITLAB_STORAGE_WARN") or 80)
+# GitHub Actions minutes of GITHUB_OWNER's private repositories against the
+# plan's included minutes (2,000 on Free; public repositories don't count). At
+# a $0 spending limit, GitHub doesn't start a private repository's jobs once
+# they're used up.
+GITHUB_USAGE = switch("GITHUB_USAGE")
+GITHUB_MINUTES_QUOTA = int(os.environ.get("GITHUB_MINUTES_QUOTA") or 2000)
+GITHUB_MINUTES_WARN = int(os.environ.get("GITHUB_MINUTES_WARN") or 75)
+GITHUB_MINUTES_PROJECTED_WARN = int(os.environ.get("GITHUB_MINUTES_PROJECTED_WARN") or 100)
+GITHUB_MINUTES_PROJECT_AFTER_DAYS = int(os.environ.get("GITHUB_MINUTES_PROJECT_AFTER_DAYS") or 7)
 # The GitHub and GitLab tokens' expiry dates.
 TOKEN_EXPIRY = switch("TOKEN_EXPIRY")
 TOKEN_EXPIRY_DAYS = int(os.environ.get("TOKEN_EXPIRY_DAYS") or 30)
@@ -367,6 +377,26 @@ def counted_storage(stats):
     return ((stats["repositorySize"] or 0) + (stats["lfsObjectsSize"] or 0)) / GIB
 
 
+def minutes_check(label, used, quota, warn, projected_warn, project_after_days):
+    """A monthly minutes allowance as (title, reasons): the minutes used this month against quota, and the same
+    projected linearly to the month's end once project_after_days full days have passed."""
+    month = NOW.date().replace(day=1)
+    following = (month + dt.timedelta(days=32)).replace(day=1)
+    start = dt.datetime.combine(month, dt.time(), dt.UTC)
+    elapsed = (NOW - start) / (dt.datetime.combine(following, dt.time(), dt.UTC) - start)
+    projected = used / elapsed if (NOW - start).days >= project_after_days else None
+    percent = 100 * used / quota
+    reasons = []
+    if percent >= warn:
+        reasons.append(f"{label} over {warn}%")
+    if projected is not None and 100 * projected / quota >= projected_warn:
+        reasons.append(f"{label} projected over {projected_warn}%")
+    title = f"{label}: {used} of {quota} used ({percent:.0f}%)"
+    if projected is not None:
+        title += f", {projected:.0f} projected by month end ({100 * projected / quota:.0f}%)"
+    return title, reasons
+
+
 def gitlab_usage():
     """GITLAB_NAMESPACE's CI minutes this month, used and projected, and its projects' storage, against their limits."""
     info = gitlab_token_info()
@@ -390,19 +420,14 @@ def gitlab_usage():
     month = NOW.date().replace(day=1)
     nodes = graphql(MINUTES_QUERY, {"id": namespace["id"], "month": month.isoformat()})["ciMinutesUsage"]
     used = sum(node["minutes"] or 0 for node in (nodes or {}).get("nodes", []) if node["monthIso8601"] == str(month))
-    following = (month + dt.timedelta(days=32)).replace(day=1)
-    start = dt.datetime.combine(month, dt.time(), dt.UTC)
-    elapsed = (NOW - start) / (dt.datetime.combine(following, dt.time(), dt.UTC) - start)
-    projected = used / elapsed if (NOW - start).days >= GITLAB_MINUTES_PROJECT_AFTER_DAYS else None
-    percent = 100 * used / GITLAB_MINUTES_QUOTA
-    reasons = []
-    if percent >= GITLAB_MINUTES_WARN:
-        reasons.append(f"CI minutes over {GITLAB_MINUTES_WARN}%")
-    if projected is not None and 100 * projected / GITLAB_MINUTES_QUOTA >= GITLAB_MINUTES_PROJECTED_WARN:
-        reasons.append(f"CI minutes projected over {GITLAB_MINUTES_PROJECTED_WARN}%")
-    title = f"CI minutes: {used} of {GITLAB_MINUTES_QUOTA} used ({percent:.0f}%)"
-    if projected is not None:
-        title += f", {projected:.0f} projected by month end ({100 * projected / GITLAB_MINUTES_QUOTA:.0f}%)"
+    title, reasons = minutes_check(
+        "CI minutes",
+        used,
+        GITLAB_MINUTES_QUOTA,
+        GITLAB_MINUTES_WARN,
+        GITLAB_MINUTES_PROJECTED_WARN,
+        GITLAB_MINUTES_PROJECT_AFTER_DAYS,
+    )
     print(title)
     if reasons:
         items.append(entry("GitLab", group, title, f"{quotas}#pipelines-quota-tab", reasons, "; ".join(reasons)))
@@ -434,6 +459,53 @@ def gitlab_usage():
         f" {GITLAB_STORAGE_LIMIT_GIB:g} GiB; container registry {registry:.1f} GiB, not counted"
     )
     return items
+
+
+def github_usage():
+    """The Actions minutes GITHUB_OWNER's private repositories used this month, and projected, against
+    GITHUB_MINUTES_QUOTA.
+
+    The billing usage report lists every repository's minutes, public ones too (free, so not counted against
+    the plan); the private ones are the owner's, archived ones included, as GITHUB_TOKEN lists them. A
+    private repository deleted since its runs is no longer listed, so its minutes are missed.
+    """
+    headers = github_headers()
+    month = NOW.date().replace(day=1)
+    url = f"{GITHUB_API}/users/{GITHUB_OWNER}/settings/billing/usage?year={month.year}&month={month.month}"
+    try:
+        usage = fetch(url, headers)
+    except urllib.error.HTTPError as e:
+        if e.code not in (401, 403, 404):
+            raise
+        print(
+            f"GitHub usage skipped: the billing usage report answered HTTP {e.code}; GITHUB_TOKEN needs the"
+            " account's Plan read permission (fine-grained) or the user scope (classic)."
+        )
+        return []
+    private = {repo["name"] for repo in pages(f"{GITHUB_API}/user/repos?visibility=private&affiliation=owner", headers)}
+    per_repo = {}
+    for row in usage.get("usageItems", []):
+        if row.get("product", "").lower() != "actions" or row.get("unitType", "").lower() != "minutes":
+            continue
+        if row.get("repositoryName") in private:
+            per_repo[row["repositoryName"]] = per_repo.get(row["repositoryName"], 0) + (row.get("quantity") or 0)
+    used = round(sum(per_repo.values()))
+    title, reasons = minutes_check(
+        "Actions minutes",
+        used,
+        GITHUB_MINUTES_QUOTA,
+        GITHUB_MINUTES_WARN,
+        GITHUB_MINUTES_PROJECTED_WARN,
+        GITHUB_MINUTES_PROJECT_AFTER_DAYS,
+    )
+    top = sorted(per_repo.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
+    if top:
+        title += "; most: " + ", ".join(f"{name} {round(minutes)}" for name, minutes in top)
+    print(title)
+    if not reasons:
+        return []
+    group = f"{GITHUB_OWNER} private repositories"
+    return [entry("GitHub", group, title, "https://github.com/settings/billing/usage", reasons, "; ".join(reasons))]
 
 
 def expiry_entry(forge, var, label, expires, url):
@@ -561,6 +633,10 @@ def checks():
         if not GITLAB_TOKEN:
             sys.exit("GITLAB_USAGE needs GITLAB_TOKEN and GITLAB_NAMESPACE.")
         found.append(("GitLab usage", gitlab_usage, "entries"))
+    if GITHUB_USAGE:
+        if not (GITHUB_TOKEN and GITHUB_OWNER):
+            sys.exit("GITHUB_USAGE needs GITHUB_TOKEN and GITHUB_OWNER.")
+        found.append(("GitHub usage", github_usage, "entries"))
     if TOKEN_EXPIRY:
         if not (GITHUB_TOKEN or GITLAB_TOKEN):
             sys.exit("TOKEN_EXPIRY needs GITHUB_TOKEN or GITLAB_TOKEN.")
