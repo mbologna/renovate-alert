@@ -1121,3 +1121,113 @@ def test_switch_rejects_other_values(monkeypatch):
     monkeypatch.setenv("SOME_CHECK", "yes")
     with pytest.raises(SystemExit, match="SOME_CHECK is on or off"):
         ny.switch("SOME_CHECK")
+
+
+GH_BILLING = f"{GH}/users/owner/settings/billing/usage?year=2026&month=11"
+GH_PRIVATE = f"{GH}/user/repos?visibility=private&affiliation=owner&per_page=100&page=1"
+
+
+def actions(repo, minutes, product="actions", unit="Minutes"):
+    """A row of GitHub's billing usage report."""
+    return {"product": product, "sku": "Actions Linux", "unitType": unit, "quantity": minutes, "repositoryName": repo}
+
+
+@pytest.fixture
+def github_usage(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub")
+    monkeypatch.setattr(ny, "GITHUB_USAGE", True)
+    route_github(fake, [])
+    fake.routes[GH_PRIVATE] = [{"name": "blog"}, {"name": "dots"}, {"name": "old"}]
+    return fake, sent
+
+
+def test_github_usage_counts_private_actions_minutes_only(github_usage):
+    fake, sent = github_usage
+    fake.routes[GH_BILLING] = {
+        "usageItems": [
+            actions("blog", 250),
+            actions("blog", 150),
+            actions("dots", 300),
+            actions("public-app", 5000),  # public: free, not counted
+            actions("blog", 2, unit="GigabyteHours"),  # storage, not minutes
+            actions("dots", 9, product="packages"),
+        ]
+    }
+    assert ny.run() == []
+    title, body = sent[0]
+    assert title == "Renovate: 1 item(s) need you, 1 new"
+    # 9 days and 13 hours into a 30-day month: 700 minutes project to 2201.
+    assert body == (
+        "GitHub owner private repositories\n"
+        "- Actions minutes: 700 of 2000 used (35%), 2201 projected by month end (110%); most: blog 400, dots 300\n"
+        "  Actions minutes projected over 100% (new)\n"
+        "  https://github.com/settings/billing/usage"
+    )
+    billing = next(req for req, _ in fake.requests if req.full_url == GH_BILLING)
+    assert billing.get_header("Authorization") == "Bearer gh-token"
+
+
+@pytest.mark.parametrize(
+    ("minutes", "reasons"),
+    [
+        (600, []),  # 30%, 1886 projected (94%)
+        (700, ["Actions minutes projected over 100%"]),
+        (1500, ["Actions minutes over 75%", "Actions minutes projected over 100%"]),
+    ],
+)
+def test_github_minutes_thresholds(github_usage, minutes, reasons):
+    fake, sent = github_usage
+    fake.routes[GH_BILLING] = {"usageItems": [actions("old", minutes)]}  # archived private repos count
+    ny.run()
+    assert json.load(open(ny.STATE))["sent"] == [f"https://github.com/settings/billing/usage {r}" for r in reasons]
+
+
+def test_github_minutes_thresholds_are_configurable(github_usage, monkeypatch, capsys):
+    fake, sent = github_usage
+    for name, value in (
+        ("GITHUB_MINUTES_QUOTA", 3000),
+        ("GITHUB_MINUTES_WARN", 20),
+        ("GITHUB_MINUTES_PROJECTED_WARN", 200),
+    ):
+        monkeypatch.setattr(ny, name, value)
+    fake.routes[GH_BILLING] = {"usageItems": [actions("blog", 700)]}
+    ny.run()
+    assert "Actions minutes: 700 of 3000 used (23%), 2201 projected by month end (73%); most: blog 700\n" in (
+        capsys.readouterr().out
+    )
+    assert "Actions minutes over 20% (new)" in sent[0][1]
+
+
+def test_github_minutes_not_projected_early_in_the_month(github_usage, monkeypatch, capsys):
+    fake, sent = github_usage
+    monkeypatch.setattr(ny, "NOW", dt.datetime(2026, 11, 3, 13, 0, tzinfo=dt.UTC))
+    fake.routes[GH_BILLING] = {"usageItems": [actions("blog", 300)]}  # would project to 3389
+    ny.run()
+    assert sent == []
+    assert "Actions minutes: 300 of 2000 used (15%); most: blog 300\n" in capsys.readouterr().out
+
+
+def test_github_usage_needs_plan_read(github_usage, capsys):
+    fake, sent = github_usage
+    fake.routes[GH_BILLING] = 403  # a fine-grained token without the Plan permission
+    assert ny.run() == []
+    assert sent == []
+    assert all(req.full_url != GH_PRIVATE for req, _ in fake.requests)
+    assert "GitHub usage skipped: the billing usage report answered HTTP 403" in capsys.readouterr().out
+
+
+def test_github_usage_errors_keep_the_last_read(github_usage):
+    fake, sent = github_usage
+    fake.routes[GH_BILLING] = {"usageItems": [actions("blog", 1600)]}
+    ny.run()
+    fake.routes[GH_BILLING] = 500
+    assert ny.run() == ["GitHub usage could not be read (HTTP Error 500: error); its entries are as of the last check."]
+    assert len(sent) == 1
+
+
+def test_github_usage_needs_the_github_token(forges, monkeypatch):
+    only(monkeypatch, "GitLab")
+    monkeypatch.setattr(ny, "GITHUB_USAGE", True)
+    with pytest.raises(SystemExit, match="GITHUB_USAGE needs GITHUB_TOKEN and GITHUB_OWNER"):
+        ny.run()

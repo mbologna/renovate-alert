@@ -7,7 +7,7 @@ author: Michele Bologna
 base_variant: alpine
 build_packages: ''
 codecov: false
-coverage_fail_under: 97
+coverage_fail_under: 98
 description: 'Daily check for the failures a self-hosted Renovate on Forgejo or Gitea
     doesn''t report: missed or aborted runs, branch limits, stuck updates and automerge
     PRs that never merge, sent as one Apprise digest'

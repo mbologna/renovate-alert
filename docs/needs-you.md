@@ -106,7 +106,9 @@ All read-only:
   included, with Pull requests, Issues, Contents, Commit statuses and Actions
   set to read. A classic token works too: one with no scopes for public
   repositories only, with the `repo` scope for private ones. The search returns
-  the private repositories the token can read.
+  the private repositories the token can read. `GITHUB_USAGE` also needs the
+  owner's token to read billing: the account permission Plan set to read
+  (fine-grained) or the `user` scope (classic).
 - GitLab: a personal, group or project access token with `read_api`.
   `GITLAB_USAGE` also needs the token's user to own the namespace.
 - Forgejo: a token with `read:repository` and `read:issue`.
@@ -131,6 +133,8 @@ env:
   - name: FORGEJO_REPOS
     value: owner/infra
   - name: GITLAB_USAGE
+    value: "on"
+  - name: GITHUB_USAGE
     value: "on"
   - name: TOKEN_EXPIRY
     value: "on"
