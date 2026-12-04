@@ -225,6 +225,11 @@ def look(name, statuses, since, bad, good):
     total = healthy = 0
     for status in statuses:
         label = f"{status.get('group') or name}/{status['name']}"
+        # Every heartbeat is pushed to one Gatus, so naming it says nothing
+        # (2026-12-04: "(yankee)" on oscar's job read as a yankee problem); a
+        # probe's Gatus says where the failure was seen from.
+        if status.get("group") != "heartbeats":
+            label += f", seen from {name}"
         results = status.get("results") or []
         if not results:
             continue
@@ -233,7 +238,7 @@ def look(name, statuses, since, bad, good):
         if last.get("success"):
             healthy += 1
         else:
-            bad.append(f"{label} ({name}): failing since {failing_since(status, results)}: {why(last)}")
+            bad.append(f"{label}: failing since {failing_since(status, results)}: {why(last)}")
         # Failures that came and went since the last report.
         down = None
         for event in status.get("events") or []:
@@ -242,7 +247,7 @@ def look(name, statuses, since, bad, good):
                 down = when
             elif event["type"] == "HEALTHY" and down is not None:
                 if when > since:
-                    line = f"{label} ({name}): failed {hm(down)}-{hm(when)} ({span((when - down).total_seconds())})"
+                    line = f"{label}: failed {hm(down)}-{hm(when)} ({span((when - down).total_seconds())})"
                     if quiet(down, when):
                         good["expected"].append(line)
                     elif when - down < dt.timedelta(minutes=MIN_DOWN_MINUTES):
