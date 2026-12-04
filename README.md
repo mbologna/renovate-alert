@@ -58,6 +58,9 @@ With `NEEDS_YOU` ([docs/needs-you.md](docs/needs-you.md)) and the upkeep checks
 - GitHub disabled a scheduled workflow for inactivity.
 - A Renovate config holds versions back (`allowedVersions`), listed every fourth Monday.
 
+With `OPEN_ISSUES` ([docs/open-issues.md](docs/open-issues.md)), a weekly reminder of every open
+issue on the same forges, Renovate's dashboards left out.
+
 ## Needs you
 
 `NEEDS_YOU=on` sends the entries above as a second message, apart from the
@@ -147,6 +150,10 @@ Every variable the code reads:
 | `STUCK_AUTOMERGE_DAYS` | `8` | Days a GitHub or GitLab automerge PR may stay open; `0`: off |
 | `OPEN_PR_DAYS` | `0` | Days a PR that isn't Renovate's may stay open before it is listed; `0`: off |
 | `NEEDS_YOU_STATE_FILE` | `needs-you-state.json` | State file of this check, in `STATE_DIR` |
+| **Open issues** | | |
+| `OPEN_ISSUES` | `off` | `on`: every Monday, list the open issues on the forges the needs-you check reads |
+| `OPEN_ISSUES_URL` | `APPRISE_URL` | Where the reminder goes |
+| `OPEN_ISSUES_STATE_FILE` | `open-issues-state.json` | State file of the reminder, in `STATE_DIR` |
 | **Upkeep checks** | | |
 | `GITLAB_USAGE` | `off` | `on`: list GitLab CI minutes and storage near the quota |
 | `GITLAB_MINUTES_QUOTA` | `400` | Monthly CI minutes |

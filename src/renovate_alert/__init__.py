@@ -26,6 +26,9 @@ disabled GitHub workflows and a Renovate config's version holds to it.
 
 REPORT=on folds both messages, with what Gatus saw overnight, into one report:
 what went bad as an alert, what went well silently (report.py).
+
+OPEN_ISSUES=on sends a weekly reminder of the open issues on the same forges, a
+message of its own in either mode (open_issues.py).
 """
 
 import datetime as dt
@@ -40,7 +43,7 @@ import time
 import urllib.error
 import urllib.request
 
-from renovate_alert import gcs, needs_you, report
+from renovate_alert import gcs, needs_you, open_issues, report
 from renovate_alert.report import notify
 
 # FORGE_API is the Forgejo/Gitea API base, e.g. https://codeberg.org/api/v1
@@ -440,6 +443,9 @@ def main():
         failures += check_renovate()
     if NEEDS_YOU != "off":
         failures += needs_you.run()
+    # Its own message even with REPORT=on (open_issues.py), so its state needs no restore.
+    if open_issues.ENABLED:
+        failures += open_issues.run()
     if report.ENABLED:
         failures += report.run()
         if not report.delivered:
