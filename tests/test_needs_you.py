@@ -473,6 +473,100 @@ def test_forgejo_failed_status_and_pagination(forges, monkeypatch):
     assert fake.requests[0][0].get_header("Authorization") == "token fj-token"
 
 
+OTHERS_SEARCH = (
+    f"{GH}/search/issues?q=is%3Apr%20is%3Aopen%20-author%3Aapp/renovate%20user%3Aowner%20archived%3Afalse"
+    "&per_page=100&page=1"
+)
+
+
+def test_automerge_prs_that_stay_open(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub", "GitLab", "Forgejo")
+    prs = [
+        github_pr(1, days=8),  # automerge, green, 8 days: listed with its merge state
+        github_pr(2, days=7),  # a day younger: not yet
+        github_pr(3, days=20),  # red CI: listed for that alone
+        github_pr(4, labels=("manual-review",), days=20),  # manual review: listed for that alone
+    ]
+    route_github(fake, prs, checks={3: [{"name": "test", "status": "completed", "conclusion": "failure"}]})
+    fake.routes[f"{GH}/repos/owner/app/pulls/1"] = {"head": {"sha": "sha1"}, "mergeable_state": "blocked"}
+    mrs = [gitlab_mr(5, labels=("automerge",), days=10), gitlab_mr(6, labels=("automerge",), days=12)]
+    route_gitlab(fake, mrs)
+    fake.routes[f"{GL}/projects/11/merge_requests/5"] |= {"detailed_merge_status": "conflict"}
+    route_forgejo(fake, [forgejo_pr(7, days=30)])  # the run log check reports these: not listed
+    assert ny.run() == []
+    title, body = sent[0]
+    assert title == "Renovate: 5 PR(s) need you, 5 new"
+    assert (
+        "- chore(deps): update thing 1\n"
+        "  automerge didn't merge, open 8 days (new)\n"
+        "  merge state: blocked\n"
+        "  https://github.com/owner/app/pull/1\n"
+    ) in body
+    assert "update thing 3\n  CI failed: test, open 20 days (new)\n  https://" in body
+    assert "update thing 4\n  manual review, open 20 days (new)\n  https://" in body
+    assert "update python 5\n  automerge didn't merge, open 10 days (new)\n  merge state: conflict\n" in body
+    assert "update python 6\n  automerge didn't merge, open 12 days (new)\n  https://" in body
+    for skipped in ("thing 2", "traefik 7"):
+        assert skipped not in body
+
+
+def test_stuck_automerge_days_zero_turns_it_off(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub")
+    monkeypatch.setattr(ny, "STUCK_AUTOMERGE_DAYS", 0)
+    route_github(fake, [github_pr(1, days=400)])
+    ny.run()
+    assert sent == []
+
+
+def test_open_prs_that_are_not_renovates(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub", "GitLab", "Forgejo")
+    monkeypatch.setattr(ny, "OPEN_PR_DAYS", 7)
+    route_github(fake, [])
+    others = [
+        github_pr(1, labels=(), days=10) | {"title": "feat: a thing", "user": {"login": "owner"}},
+        github_pr(2, labels=(), days=30, draft=True) | {"user": {"login": "owner"}},  # draft: ignored
+        github_pr(3, labels=(), days=6) | {"user": {"login": "owner"}},  # not due: not even read
+    ]
+    fake.routes[OTHERS_SEARCH] = {"total_count": len(others), "incomplete_results": False, "items": others}
+    fake.routes[f"{GH}/repos/owner/app/pulls/1"] = {"mergeable_state": "clean"}
+    mrs = [
+        gitlab_mr(4, branch="feat/thing", labels=(), days=9)
+        | {"title": "feat: another thing", "author": {"username": "bot"}, "detailed_merge_status": "need_rebase"},
+        gitlab_mr(5, branch="fix/young", labels=(), days=2) | {"author": {"username": "owner"}},
+    ]
+    route_gitlab(fake, mrs)
+    del fake.routes[f"{GL}/projects/11/merge_requests/4"], fake.routes[f"{GL}/projects/11/merge_requests/5"]
+    prs = [
+        forgejo_pr(6, ref="fix/apps", labels=(), days=8) | {"user": {"login": "owner"}, "mergeable": False},
+        forgejo_pr(7, ref="docs/x", labels=(), days=7) | {"user": {"login": "owner"}, "mergeable": True},
+    ]
+    route_forgejo(fake, prs)
+    assert ny.run() == []
+    title, body = sent[0]
+    assert title == "Renovate: 4 PR(s) need you, 4 new"
+    assert (
+        "GitHub owner/app\n- feat: a thing\n  not merged, open 10 days (new)\n  by owner; merge state: clean\n"
+    ) in body
+    assert "- feat: another thing\n  not merged, open 9 days (new)\n  by bot; merge state: need_rebase\n" in body
+    assert "update traefik 6\n  not merged, open 8 days (new)\n  by owner; merge state: conflict\n" in body
+    assert "update traefik 7\n  not merged, open 7 days (new)\n  by owner\n" in body
+    for skipped in ("thing 2", "thing 3", "python 5"):
+        assert skipped not in body
+
+
+def test_open_pr_days_off_by_default(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub", "GitLab")
+    route_github(fake, [])
+    route_gitlab(fake, [gitlab_mr(4, branch="feat/thing", labels=(), days=400)])
+    ny.run()
+    assert sent == []
+    assert all("-author" not in req.full_url for req, _ in fake.requests)
+
+
 def test_github_search_pages(forges, monkeypatch):
     fake, sent = forges
     only(monkeypatch, "GitHub")

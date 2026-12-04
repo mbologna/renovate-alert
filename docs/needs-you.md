@@ -2,6 +2,7 @@
 
 With `NEEDS_YOU=on` each run also reads the open Renovate PRs on up to three
 forges and sends one more Apprise message listing those that need a person.
+With `OPEN_PR_DAYS` it lists the other open PRs too, once they are that old.
 `NEEDS_YOU=only` runs this check alone, without the run log checks;
 `APPRISE_URL` is still required. The code is in `src/renovate_alert/needs_you.py`;
 the optional checks that add to the same message are in [upkeep.md](upkeep.md).
@@ -28,7 +29,8 @@ removed. Draft PRs never count.
 
 ## Which PRs need you
 
-A PR is listed for one or both of these reasons.
+A Renovate PR is listed for one or both of the first two reasons, or for the
+third alone.
 
 It waits for a manual review when it has the `MANUAL_REVIEW_LABEL` label or
 lacks `AUTOMERGE_LABEL`. If its body has a line starting with "Why this waits
@@ -50,6 +52,27 @@ Its CI failed when a check on its head commit failed:
   contexts are named, or `combined status` if none is.
 
 Pending or running CI doesn't count.
+
+Its automerge didn't happen when, on GitHub or GitLab, it has
+`AUTOMERGE_LABEL`, isn't listed for either reason above, and has been open
+`STUCK_AUTOMERGE_DAYS` (default 8, `0`: off). Something keeps it from merging
+that no failed check shows: a required check that never reports, a merge
+conflict, a branch rule. The forge's merge state is quoted under it (GitHub's
+`mergeable_state`, such as `blocked` or `dirty`; GitLab's
+`detailed_merge_status`, such as `conflict` or `ci_still_running`). Renovate
+creates a branch only once its updates have passed their age gate, so the days
+count from a PR that could merge. On Forgejo the run log check reports these
+for the dashboard's repository (`OPEN_AUTOMERGE_DAYS`, in [checks.md](checks.md)).
+
+## PRs that aren't Renovate's
+
+With `OPEN_PR_DAYS` above 0 (default 0: off), every other open PR is listed
+once it has been open that many days, whoever opened it: a person, an agent or
+another bot. On GitHub they come from the search `is:pr is:open
+-author:app/renovate user:<GITHUB_OWNER>`; on GitLab and Forgejo they are the
+MRs and PRs whose branch doesn't start with `renovate/`. Drafts never count.
+The entry says who opened it and, where the forge says, its merge state
+(Forgejo's only when it can't merge: `conflict`).
 
 ## Repositories Renovate stopped visiting
 

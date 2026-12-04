@@ -49,6 +49,8 @@ With `NEEDS_YOU` ([docs/needs-you.md](docs/needs-you.md)) and the upkeep checks
 ([docs/upkeep.md](docs/upkeep.md)), each switched on by itself:
 
 - A Renovate PR is held for manual review, or its CI failed.
+- A Renovate automerge PR on GitHub or GitLab has stayed open longer than `STUCK_AUTOMERGE_DAYS`.
+- With `OPEN_PR_DAYS`, a PR that isn't Renovate's has been open that long.
 - The Renovate app has stopped visiting a GitHub repository.
 - GitLab CI minutes, or a project's storage, are near the quota.
 - GitHub Actions minutes of the private repositories are near the included minutes.
@@ -142,6 +144,8 @@ Every variable the code reads:
 | `MANUAL_REVIEW_LABEL` | `manual-review` | Label of a PR held for review |
 | `DASHBOARD_TITLE` | `🤖 Renovate Dependency Dashboard` | Exact title of the GitHub dashboard issues |
 | `DASHBOARD_STALE_DAYS` | `8` | Days a GitHub dashboard awaiting schedule may go unchanged; `0`: off |
+| `STUCK_AUTOMERGE_DAYS` | `8` | Days a GitHub or GitLab automerge PR may stay open; `0`: off |
+| `OPEN_PR_DAYS` | `0` | Days a PR that isn't Renovate's may stay open before it is listed; `0`: off |
 | `NEEDS_YOU_STATE_FILE` | `needs-you-state.json` | State file of this check, in `STATE_DIR` |
 | **Upkeep checks** | | |
 | `GITLAB_USAGE` | `off` | `on`: list GitLab CI minutes and storage near the quota |
