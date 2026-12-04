@@ -181,7 +181,10 @@ def quiet(start, end):
 
 
 def hm(when):
-    return local(when).strftime("%H:%M")
+    """HH:MM, with the weekday when it isn't today: a failure that began the
+    night before would otherwise read as one of tonight's (2026-12-04)."""
+    t = local(when)
+    return t.strftime("%H:%M" if t.date() == local(NOW).date() else "%a %H:%M")
 
 
 def span(seconds):

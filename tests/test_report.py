@@ -240,6 +240,30 @@ def test_report_since_leaves_the_day_out(monkeypatch, sent):
     assert "(since Tue 03:00)" in sent["good"][0][0]
 
 
+def test_a_failure_from_the_night_before_names_its_day(monkeypatch, sent):
+    monkeypatch.setattr(rpt, "SINCE", (3, 0))
+    statuses = [
+        # Yesterday's failed run, healthy again with tonight's.
+        {
+            "name": "apt-security-oscar",
+            "group": "heartbeats",
+            "results": [ko("03:28", day=23), ok("03:35")],
+            "events": [event("UNHEALTHY", "03:28", day=23), event("HEALTHY", "03:35")],
+        },
+        {
+            "name": "Kavita",
+            "group": "yankee",
+            "results": [ko("05:50")],
+            "events": [event("UNHEALTHY", "23:10", day=23)],
+        },
+    ]
+    serve(monkeypatch, {"yankee": statuses})
+    rpt.run()
+    body = sent["bad"][0][1]
+    assert "heartbeats/apt-security-oscar (yankee): failed Mon 03:28-03:35 (24.1 h)" in body
+    assert "yankee/Kavita (yankee): failing since Mon 23:10: failed" in body
+
+
 def test_failing_since_falls_back_on_the_last_success(monkeypatch, sent):
     statuses = [{"name": "A", "group": "g", "results": [ok("04:00"), ko("05:00")], "events": []}]
     serve(monkeypatch, {"hotel": statuses})
