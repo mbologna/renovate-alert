@@ -182,13 +182,13 @@ def test_failures_sort_into_bad_and_expected(monkeypatch, sent):
     rpt.run()
     title, body, kind = sent["bad"][0]
     assert kind == "warning" and title == "Night report: 3 thing(s) went bad"
-    assert "yankee/Radarr (yankee): failed 02:10-02:35 (25 min)" in body
-    assert "yankee/Kavita (yankee): failing since 05:45: [STATUS] == 200" in body
-    assert "heartbeats/pins-pull-oscar (yankee): failing since at least the whole history: no update received" in body
+    assert "yankee/Radarr, seen from yankee: failed 02:10-02:35 (25 min)" in body
+    assert "yankee/Kavita, seen from yankee: failing since 05:45: [STATUS] == 200" in body
+    assert "heartbeats/pins-pull-oscar: failing since at least the whole history: no update received" in body
     assert "Old" not in body
     good_title, good_body = sent["good"][0]
     assert good_title.startswith("Night report: the rest went well (since Mon 05:50")
-    assert "public/Jellyfin (yankee): failed 05:22-05:27 (5 min)" in good_body
+    assert "public/Jellyfin, seen from yankee: failed 05:22-05:27 (5 min)" in good_body
     assert "Checks healthy now: 4/6 on yankee." in good_body
     assert "Brief blips (recovered within 10 min): 1." in good_body
     assert "Navidrome" not in body
@@ -260,8 +260,8 @@ def test_a_failure_from_the_night_before_names_its_day(monkeypatch, sent):
     serve(monkeypatch, {"yankee": statuses})
     rpt.run()
     body = sent["bad"][0][1]
-    assert "heartbeats/apt-security-oscar (yankee): failed Mon 03:28-03:35 (24.1 h)" in body
-    assert "yankee/Kavita (yankee): failing since Mon 23:10: failed" in body
+    assert "heartbeats/apt-security-oscar: failed Mon 03:28-03:35 (24.1 h)" in body
+    assert "yankee/Kavita, seen from yankee: failing since Mon 23:10: failed" in body
 
 
 def test_failing_since_falls_back_on_the_last_success(monkeypatch, sent):
