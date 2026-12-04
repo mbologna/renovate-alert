@@ -1,14 +1,17 @@
-"""Renovate PRs that need a person: held for manual review, or with red CI.
+"""Renovate PRs that need a person: held for manual review, with red CI, or an automerge that never happened.
 
 Everything else Renovate opens merges by itself, so these are the only PRs
 worth a message. Reads the open Renovate PRs on GitHub, GitLab and Forgejo
 (each forge only if its token is set) and sends one Apprise message listing
 the ones that need you, grouped by forge and repository. A PR needs you if it
 carries MANUAL_REVIEW_LABEL or lacks AUTOMERGE_LABEL, or if a check on its
-head commit failed; pending checks and draft PRs don't count. On GitHub it
+head commit failed; pending checks and draft PRs don't count. On GitHub and
+GitLab an automerge PR still open after STUCK_AUTOMERGE_DAYS needs you too:
+something keeps it from merging that no failed check shows. On GitHub it
 also lists a repository whose Dependency Dashboard still has updates awaiting
 their schedule after DASHBOARD_STALE_DAYS without a change: the Renovate app
-has not visited it for a whole schedule window.
+has not visited it for a whole schedule window. With OPEN_PR_DAYS set, the
+PRs that aren't Renovate's join the list once they are that many days old.
 
 The message goes out when something new appears, and again every Monday as a
 reminder while the list is not empty. What was last sent is kept in
@@ -52,6 +55,13 @@ AUTOMERGE_LABEL = os.environ.get("AUTOMERGE_LABEL", "renovate-automerge")
 MANUAL_REVIEW_LABEL = os.environ.get("MANUAL_REVIEW_LABEL", "manual-review")
 DASHBOARD_TITLE = os.environ.get("DASHBOARD_TITLE") or "🤖 Renovate Dependency Dashboard"
 DASHBOARD_STALE_DAYS = int(os.environ.get("DASHBOARD_STALE_DAYS") or 8)
+# An automerge PR on GitHub or GitLab still open after this many days, its CI
+# not red: a required check that never reports, a conflict, a branch rule. On
+# Forgejo the run log check reports these (OPEN_AUTOMERGE_DAYS). 0: off.
+STUCK_AUTOMERGE_DAYS = int(os.environ.get("STUCK_AUTOMERGE_DAYS") or 8)
+# The PRs that aren't Renovate's (a person's, another bot's), listed once they
+# are this many days old, so none is forgotten. 0: off.
+OPEN_PR_DAYS = int(os.environ.get("OPEN_PR_DAYS") or 0)
 
 
 def switch(name):
@@ -118,6 +128,9 @@ WHY = re.compile(r"^[\W_]*(why this waits for you\b.*)", re.IGNORECASE)
 AWAITING = re.compile(r"^## Awaiting Schedule\s*$", re.MULTILINE)
 # The key reason of a stale dashboard; the message says how many days.
 NOT_VISITED = "not visited by Renovate"
+# The key reasons of an automerge PR that stays open and of a PR that isn't Renovate's.
+NOT_AUTOMERGED = "automerge didn't merge"
+NOT_MERGED = "not merged"
 # The reader name of the version holds, which are listed every fourth Monday only.
 HOLDS = "Version holds"
 GIB = 1024**3
@@ -164,18 +177,41 @@ def why_note(body):
     return ""
 
 
-def item(forge, repo, title, url, labels, created, body, failed):
-    """The PR as a list entry if it needs you, else None."""
-    reasons = []
+def merge_note(merge_state, author=""):
+    """The note under a PR that stays open: who opened it and what the forge says of merging it."""
+    parts = [f"by {author}"] if author else []
+    return "; ".join(parts + ([f"merge state: {merge_state}"] if merge_state else []))
+
+
+def item(forge, repo, title, url, labels, created, body, failed, merge_state="", stuck_days=0):
+    """The Renovate PR as a list entry if it needs you, else None.
+
+    stuck_days: an automerge PR this many days old with no other reason is listed too (0: never).
+    """
+    reasons, note = [], ""
     if MANUAL_REVIEW_LABEL in labels or AUTOMERGE_LABEL not in labels:
         reasons.append("manual review")
+        note = why_note(body)
     if failed:
         reasons.append(f"CI failed: {', '.join(sorted(set(failed)))}")
+    if not reasons and 0 < stuck_days <= days_since(created):
+        reasons.append(NOT_AUTOMERGED)
+        note = merge_note(merge_state)
     if not reasons:
         return None
-    note = why_note(body) if "manual review" in reasons else ""
     entry = {"forge": forge, "repo": repo, "title": title, "url": url, "created": created}
     return entry | {"reasons": reasons, "note": note}
+
+
+def due(created):
+    """Whether a PR that isn't Renovate's is old enough to list (OPEN_PR_DAYS)."""
+    return 0 < OPEN_PR_DAYS <= days_since(created)
+
+
+def other(forge, repo, title, url, created, author, merge_state=""):
+    """A PR that isn't Renovate's as a list entry; the caller checks it is due."""
+    entry = {"forge": forge, "repo": repo, "title": title, "url": url, "created": created}
+    return entry | {"reasons": [NOT_MERGED], "note": merge_note(merge_state, author)}
 
 
 def search(query, headers, kind="issues"):
@@ -262,8 +298,26 @@ def forgejo_api():
     return FORGEJO_URL.rstrip("/").removesuffix("/api/v1") + "/api/v1"
 
 
+def github_others(headers):
+    """The open PRs in GITHUB_OWNER's unarchived repositories that aren't the Renovate app's, once due."""
+    if OPEN_PR_DAYS <= 0:
+        return []
+    query = f"is:pr is:open -author:app/renovate user:{GITHUB_OWNER} archived:false"
+    items = []
+    for pr in search(query, headers):
+        if pr.get("draft") or not due(pr["created_at"]):
+            continue
+        repo = pr["repository_url"].split("/repos/", 1)[1]
+        # The search leaves out the merge state; the single PR has it.
+        state = fetch(f"{GITHUB_API}/repos/{repo}/pulls/{pr['number']}", headers).get("mergeable_state", "")
+        author = pr["user"]["login"]
+        items.append(other("GitHub", repo, pr["title"], pr["html_url"], pr["created_at"], author, state))
+    return items
+
+
 def github():
-    """Open PRs by the Renovate app in GITHUB_OWNER's unarchived repositories, private ones included, and stale dashboards."""
+    """Open PRs in GITHUB_OWNER's unarchived repositories, private ones included: the Renovate app's that need
+    you, the others once due, and stale dashboards."""
     headers = github_headers()
     prs = search(f"is:pr is:open author:app/renovate user:{GITHUB_OWNER} archived:false", headers)
     items = []
@@ -272,17 +326,31 @@ def github():
             continue
         repo = pr["repository_url"].split("/repos/", 1)[1]
         api = f"{GITHUB_API}/repos/{repo}"
-        sha = fetch(f"{api}/pulls/{pr['number']}", headers)["head"]["sha"]
+        pull = fetch(f"{api}/pulls/{pr['number']}", headers)
+        sha = pull["head"]["sha"]
         failed = github_failed_checks(api, sha, headers)
         statuses = fetch(f"{api}/commits/{sha}/status?per_page=100", headers)["statuses"]
         failed += [status["context"] for status in statuses if status["state"] in ("failure", "error")]
         labels = {label["name"] for label in pr["labels"]}
-        items.append(item("GitHub", repo, pr["title"], pr["html_url"], labels, pr["created_at"], pr["body"], failed))
-    return items + stale_dashboards(headers)
+        found = item(
+            "GitHub",
+            repo,
+            pr["title"],
+            pr["html_url"],
+            labels,
+            pr["created_at"],
+            pr["body"],
+            failed,
+            pull.get("mergeable_state", ""),
+            STUCK_AUTOMERGE_DAYS,
+        )
+        items.append(found)
+    return items + github_others(headers) + stale_dashboards(headers)
 
 
 def gitlab():
-    """Open MRs from renovate/ branches in GITLAB_NAMESPACE, a group (subgroups included) or a user."""
+    """Open MRs in GITLAB_NAMESPACE, a group (subgroups included) or a user: those from renovate/ branches that
+    need you, the others once due."""
     api, headers = gitlab_api(), gitlab_headers()
     namespace = urllib.parse.quote(GITLAB_NAMESPACE, safe="")
     try:
@@ -295,29 +363,51 @@ def gitlab():
         mrs = [mr for p in projects for mr in pages(f"{api}/projects/{p['id']}/merge_requests?state=opened", headers)]
     items = []
     for mr in mrs:
-        if not mr["source_branch"].startswith("renovate/") or mr.get("draft"):
+        if mr.get("draft"):
+            continue
+        repo = mr["references"]["full"].rsplit("!", 1)[0]
+        if not mr["source_branch"].startswith("renovate/"):
+            if due(mr["created_at"]):
+                state, author = mr.get("detailed_merge_status", ""), mr["author"]["username"]
+                items.append(other("GitLab", repo, mr["title"], mr["web_url"], mr["created_at"], author, state))
             continue
         # The MR list leaves out the pipeline; the single MR has it.
-        pipeline = fetch(f"{api}/projects/{mr['project_id']}/merge_requests/{mr['iid']}", headers).get("head_pipeline")
+        single = fetch(f"{api}/projects/{mr['project_id']}/merge_requests/{mr['iid']}", headers)
+        pipeline = single.get("head_pipeline")
         failed = []
         if pipeline and pipeline["status"] == "failed":
             project = pipeline.get("project_id", mr["project_id"])
             jobs = pages(f"{api}/projects/{project}/pipelines/{pipeline['id']}/jobs?scope%5B%5D=failed", headers)
             failed = [job["name"] for job in jobs if not job.get("allow_failure")] or [f"pipeline {pipeline['id']}"]
-        repo, labels = mr["references"]["full"].rsplit("!", 1)[0], set(mr["labels"])
-        items.append(
-            item("GitLab", repo, mr["title"], mr["web_url"], labels, mr["created_at"], mr["description"], failed)
+        found = item(
+            "GitLab",
+            repo,
+            mr["title"],
+            mr["web_url"],
+            set(mr["labels"]),
+            mr["created_at"],
+            mr["description"],
+            failed,
+            single.get("detailed_merge_status", ""),
+            STUCK_AUTOMERGE_DAYS,
         )
+        items.append(found)
     return items
 
 
 def forgejo():
-    """Open PRs from renovate/ branches in each of FORGEJO_REPOS."""
+    """Open PRs in each of FORGEJO_REPOS: those from renovate/ branches that need you, the others once due."""
     api, headers = forgejo_api(), {"Authorization": f"token {FORGEJO_TOKEN}"}
     items = []
     for repo in FORGEJO_REPOS:
         for pr in pages(f"{api}/repos/{repo}/pulls?state=open", headers, "limit", 50, FORGEJO_TIMEOUT):
-            if not pr["head"]["ref"].startswith("renovate/") or pr.get("draft"):
+            if pr.get("draft"):
+                continue
+            if not pr["head"]["ref"].startswith("renovate/"):
+                if due(pr["created_at"]):
+                    state = "conflict" if pr.get("mergeable") is False else ""
+                    author = pr["user"]["login"]
+                    items.append(other("Forgejo", repo, pr["title"], pr["html_url"], pr["created_at"], author, state))
                 continue
             status_url = f"{api}/repos/{repo}/commits/{pr['head']['sha']}/status?limit=50"
             combined = fetch(status_url, headers, FORGEJO_TIMEOUT)
