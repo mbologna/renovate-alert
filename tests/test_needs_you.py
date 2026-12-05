@@ -1325,3 +1325,162 @@ def test_github_usage_needs_the_github_token(forges, monkeypatch):
     monkeypatch.setattr(ny, "GITHUB_USAGE", True)
     with pytest.raises(SystemExit, match="GITHUB_USAGE needs GITHUB_TOKEN and GITHUB_OWNER"):
         ny.run()
+
+
+def hours_ago(hours):
+    return (TUESDAY - dt.timedelta(hours=hours)).isoformat()
+
+
+def failure(name, hours):
+    return {"name": name, "status": "completed", "conclusion": "failure", "completed_at": hours_ago(hours)}
+
+
+def test_red_prs_wait_red_pr_hours(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub")
+    prs = [github_pr(1, days=3), github_pr(2, days=3), github_pr(3, days=10)]
+    route_github(
+        fake,
+        prs,
+        checks={1: [failure("lint", 2)], 2: [failure("lint", 30)], 3: [failure("test", 2)]},
+        statuses={1: [{"context": "ci/build", "state": "error", "updated_at": hours_ago(1)}]},
+    )
+    assert ny.run() == []
+    body = sent[0][1]
+    assert "update thing 2\n  CI failed: lint, open 3 days (new)" in body
+    # Red for 2 hours: not yet; and a young red check isn't an automerge that never happened.
+    for young in ("thing 1", "thing 3"):
+        assert young not in body
+
+
+def test_red_pr_hours_zero_lists_at_once(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub")
+    monkeypatch.setattr(ny, "RED_PR_HOURS", 0)
+    route_github(fake, [github_pr(1, days=0)], checks={1: [failure("lint", 0)]})
+    ny.run()
+    assert "update thing 1\n  CI failed: lint" in sent[0][1]
+
+
+def test_red_since_on_gitlab_and_forgejo(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitLab", "Forgejo")
+    automerge = ("dependencies", "automerge")
+    route_gitlab(
+        fake,
+        [gitlab_mr(1, labels=automerge, days=5), gitlab_mr(2, labels=automerge, days=5)],
+        pipelines={1: {"id": 101, "status": "failed"}, 2: {"id": 102, "status": "failed", "updated_at": hours_ago(3)}},
+        jobs={101: [{"name": "check", "allow_failure": False, "finished_at": hours_ago(40)}], 102: []},
+    )
+    route_forgejo(
+        fake,
+        [forgejo_pr(7, days=5), forgejo_pr(8, days=5)],
+        combined={
+            7: {"state": "failure", "statuses": [{"context": "lint", "status": "failure", "updated_at": hours_ago(2)}]},
+            8: {
+                "state": "failure",
+                "statuses": [{"context": "lint", "status": "failure", "updated_at": hours_ago(50)}],
+            },
+        },
+    )
+    assert ny.run() == []
+    body = sent[0][1]
+    assert "update python 1\n  CI failed: check" in body
+    assert "update traefik 8\n  CI failed: lint" in body
+    for young in ("python 2", "traefik 7"):
+        assert young not in body
+
+
+def test_info_url_sends_what_isnt_a_problem_silently(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub")
+    monkeypatch.setattr(ny, "INFO_URL", "http://apprise.example/notify/reports")
+    silent = []
+    monkeypatch.setattr(ny.report, "post_silent", lambda url, title, body: silent.append((url, title, body)) or True)
+    prs = [github_pr(1, labels=("dependencies", "manual-review"), days=2), github_pr(2, days=3)]
+    route_github(fake, prs, checks={2: [failure("lint", 30)]})
+    assert ny.run() == []
+    assert [title for title, _ in sent] == ["Renovate: 1 PR(s) need you, 1 new"]
+    assert "update thing 2" in sent[0][1] and "update thing 1" not in sent[0][1]
+    assert [(url, title) for url, title, _ in silent] == [
+        ("http://apprise.example/notify/reports", "Renovate: 1 PR(s) wait for you, 1 new")
+    ]
+    assert "update thing 1\n  manual review, open 2 days (new)" in silent[0][2]
+    # Nothing new on the next run: neither message again.
+    sent.clear(), silent.clear()
+    assert ny.run() == []
+    assert sent == [] and silent == []
+
+
+def test_info_url_undelivered_silent_message_is_retried(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub")
+    monkeypatch.setattr(ny, "INFO_URL", "http://apprise.example/notify/reports")
+    monkeypatch.setattr(ny.report, "post_silent", lambda url, title, body: False)
+    route_github(fake, [github_pr(1, labels=("manual-review",), days=2)])
+    assert ny.run() == ["Apprise did not accept the needs-you message; it is retried next run."]
+    silent = []
+    monkeypatch.setattr(ny.report, "post_silent", lambda url, title, body: silent.append(title) or True)
+    assert ny.run() == []
+    assert silent == ["Renovate: 1 PR(s) wait for you, 1 new"]
+
+
+def test_reviewer_asked_on_new_problem_prs(forges, monkeypatch, capsys):
+    fake, sent = forges
+    only(monkeypatch, "GitHub", "GitLab", "Forgejo")
+    monkeypatch.setattr(ny, "REVIEWER", "owner")
+    route_github(
+        fake,
+        [
+            github_pr(1, days=3),
+            github_pr(2, labels=("manual-review",), days=3),
+            github_pr(3, repo="owner/site", days=3),
+        ],
+        checks={1: [failure("lint", 30)], 3: [failure("lint", 30)]},
+    )
+    route_gitlab(
+        fake,
+        [gitlab_mr(5, labels=("automerge",), days=10)],
+    )
+    route_forgejo(
+        fake,
+        [forgejo_pr(7, days=5)],
+        combined={7: {"state": "failure", "statuses": [{"context": "lint", "status": "failure"}]}},
+    )
+    asked = []
+
+    def record(answer):
+        return lambda req: asked.append((req.get_method(), req.full_url, json.loads(req.data))) or answer
+
+    fake.routes[f"{GH}/repos/owner/app/pulls/1/requested_reviewers"] = record({})
+    fake.routes[f"{GH}/repos/owner/site/pulls/3/requested_reviewers"] = 422  # refused: noted, not fatal
+    fake.routes[f"{GL}/users?username=owner"] = [{"id": 42}]
+    fake.routes[f"{GL}/projects/owner%2Fapp/merge_requests/5"] = Responses(
+        {"reviewers": [{"id": 7}]}, record({"reviewers": [{"id": 7}, {"id": 42}]})
+    )
+    fake.routes[f"{FJ}/repos/owner/site/pulls/7/requested_reviewers"] = record([])
+    assert ny.run() == []
+    assert asked == [
+        ("POST", f"{GH}/repos/owner/app/pulls/1/requested_reviewers", {"reviewers": ["owner"]}),
+        ("PUT", f"{GL}/projects/owner%2Fapp/merge_requests/5", {"reviewer_ids": [7, 42]}),
+        ("POST", f"{FJ}/repos/owner/site/pulls/7/requested_reviewers", {"reviewers": ["owner"]}),
+    ]
+    out = capsys.readouterr().out
+    assert "Could not ask owner to review https://github.com/owner/site/pull/3" in out
+    # Already asked: the next run, with nothing new, asks nobody.
+    asked.clear()
+    ny.run()
+    assert asked == []
+
+
+def test_reviewer_unknown_on_gitlab_is_noted(forges, monkeypatch, capsys):
+    fake, sent = forges
+    only(monkeypatch, "GitLab")
+    monkeypatch.setattr(ny, "REVIEWER", "nobody")
+    route_gitlab(fake, [gitlab_mr(5, labels=("automerge",), days=10)])
+    fake.routes[f"{GL}/users?username=nobody"] = []
+    assert ny.run() == []
+    assert (
+        "Could not ask nobody to review https://gitlab.example/owner/app/-/merge_requests/5 (no GitLab user nobody)"
+        in (capsys.readouterr().out)
+    )
