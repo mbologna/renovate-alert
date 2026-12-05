@@ -48,7 +48,7 @@ From the Forgejo/Gitea API, with `FORGE_API` set:
 With `NEEDS_YOU` ([docs/needs-you.md](docs/needs-you.md)) and the upkeep checks
 ([docs/upkeep.md](docs/upkeep.md)), each switched on by itself:
 
-- A Renovate PR is held for manual review, or its CI failed.
+- A Renovate PR is held for manual review, or its CI has been red for `RED_PR_HOURS`.
 - A Renovate automerge PR on GitHub or GitLab has stayed open longer than `STUCK_AUTOMERGE_DAYS`.
 - With `OPEN_PR_DAYS`, a PR that isn't Renovate's has been open that long.
 - The Renovate app has stopped visiting a GitHub repository.
@@ -149,6 +149,9 @@ Every variable the code reads:
 | `DASHBOARD_STALE_DAYS` | `8` | Days a GitHub dashboard awaiting schedule may go unchanged; `0`: off |
 | `STUCK_AUTOMERGE_DAYS` | `8` | Days a GitHub or GitLab automerge PR may stay open; `0`: off |
 | `OPEN_PR_DAYS` | `0` | Days a PR that isn't Renovate's may stay open before it is listed; `0`: off |
+| `RED_PR_HOURS` | `24` | Hours a Renovate PR's CI must stay red before it is listed; `0`: at once |
+| `NEEDS_YOU_INFO_URL` | (unset) | Where the entries that aren't problems go, silently (manual review, others' PRs, version holds); unset: the one message |
+| `NEEDS_YOU_REVIEWER` | (unset) | Login asked to review each PR newly listed as a problem |
 | `NEEDS_YOU_STATE_FILE` | `needs-you-state.json` | State file of this check, in `STATE_DIR` |
 | **Open issues** | | |
 | `OPEN_ISSUES` | `off` | `on`: every Monday, list the open issues on the forges the needs-you check reads |

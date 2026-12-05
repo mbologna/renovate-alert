@@ -13,6 +13,14 @@ their schedule after DASHBOARD_STALE_DAYS without a change: the Renovate app
 has not visited it for a whole schedule window. With OPEN_PR_DAYS set, the
 PRs that aren't Renovate's join the list once they are that many days old.
 
+A red PR is listed once its CI has stayed red for RED_PR_HOURS (default 24):
+Renovate's own rebases and re-runs clear many failures first, and a green PR
+waiting for its automerge is never listed before STUCK_AUTOMERGE_DAYS. With
+NEEDS_YOU_INFO_URL set, the entries that wait for you without being a problem
+(manual review, PRs that aren't Renovate's, the version holds) go there as a
+silent message of their own, and APPRISE_URL gets the problems only. With
+NEEDS_YOU_REVIEWER set, a PR listed as a problem gets that login as a reviewer.
+
 The message goes out when something new appears, and again every Monday as a
 reminder while the list is not empty. What was last sent is kept in
 STATE_DIR (default LOG_DIR)/needs-you-state.json, keyed by PR URL and reason, so a PR that merely
@@ -62,6 +70,16 @@ STUCK_AUTOMERGE_DAYS = int(os.environ.get("STUCK_AUTOMERGE_DAYS") or 8)
 # The PRs that aren't Renovate's (a person's, another bot's), listed once they
 # are this many days old, so none is forgotten. 0: off.
 OPEN_PR_DAYS = int(os.environ.get("OPEN_PR_DAYS") or 0)
+# A red Renovate PR is listed once its CI has stayed red this many hours: a
+# rebase or re-run that Renovate does on its own often clears it first. 0: at once.
+RED_PR_HOURS = int(os.environ.get("RED_PR_HOURS") or 24)
+# Where the entries that wait for you but aren't problems go (manual review,
+# PRs that aren't Renovate's, version holds), as a silent message: Apprise's
+# tag info, as the report's good half. Empty: in the one message, as before.
+INFO_URL = os.environ.get("NEEDS_YOU_INFO_URL", "")
+# The login asked to review a PR that is listed as a problem (red, or an
+# automerge that never happened). Empty: nobody is asked.
+REVIEWER = os.environ.get("NEEDS_YOU_REVIEWER", "")
 
 
 def switch(name):
@@ -131,6 +149,9 @@ NOT_VISITED = "not visited by Renovate"
 # The key reasons of an automerge PR that stays open and of a PR that isn't Renovate's.
 NOT_AUTOMERGED = "automerge didn't merge"
 NOT_MERGED = "not merged"
+# The reasons that wait for you without being a problem (NEEDS_YOU_INFO_URL).
+MANUAL_REVIEW = "manual review"
+INFO_REASONS = {MANUAL_REVIEW, NOT_MERGED}
 # The reader name of the version holds, which are listed every fourth Monday only.
 HOLDS = "Version holds"
 GIB = 1024**3
@@ -138,12 +159,13 @@ GIB = 1024**3
 NOW = dt.datetime.now(dt.UTC)
 
 
-def fetch(url, headers, timeout=TIMEOUT, data=None, with_headers=False):
-    """GET url (POST data, if given) and parse its JSON, retrying once after a timeout or a 5xx.
+def fetch(url, headers, timeout=TIMEOUT, data=None, with_headers=False, method=None):
+    """GET url (POST data, if given, or the method given) and parse its JSON, retrying once after a timeout
+    or a 5xx.
 
     with_headers: return (JSON, response headers).
     """
-    req = urllib.request.Request(url, headers=headers, data=data)
+    req = urllib.request.Request(url, headers=headers, data=data, method=method)
     for attempt in (1, 2):
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:  # nosec B310: forge API URLs, set by the operator
@@ -183,18 +205,21 @@ def merge_note(merge_state, author=""):
     return "; ".join(parts + ([f"merge state: {merge_state}"] if merge_state else []))
 
 
-def item(forge, repo, title, url, labels, created, body, failed, merge_state="", stuck_days=0):
+def item(forge, repo, title, url, labels, created, body, failed, merge_state="", stuck_days=0, red_since=""):
     """The Renovate PR as a list entry if it needs you, else None.
 
-    stuck_days: an automerge PR this many days old with no other reason is listed too (0: never).
+    failed: the names of its failed checks, red since red_since (their earliest
+    failure; the PR's creation when the forge gives no time); listed once that
+    is RED_PR_HOURS ago. stuck_days: an automerge PR this many days old with no
+    other reason and no red check is listed too (0: never).
     """
     reasons, note = [], ""
     if MANUAL_REVIEW_LABEL in labels or AUTOMERGE_LABEL not in labels:
-        reasons.append("manual review")
+        reasons.append(MANUAL_REVIEW)
         note = why_note(body)
-    if failed:
+    if failed and hours_since(red_since or created) >= RED_PR_HOURS:
         reasons.append(f"CI failed: {', '.join(sorted(set(failed)))}")
-    if not reasons and 0 < stuck_days <= days_since(created):
+    if not reasons and not failed and 0 < stuck_days <= days_since(created):
         reasons.append(NOT_AUTOMERGED)
         note = merge_note(merge_state)
     if not reasons:
@@ -230,6 +255,21 @@ def days_since(timestamp):
     return (NOW - dt.datetime.fromisoformat(timestamp)).days
 
 
+def hours_since(timestamp):
+    return (NOW - dt.datetime.fromisoformat(timestamp)).total_seconds() / 3600
+
+
+def earliest(stamps):
+    """The earliest of the timestamps given (empty ones skipped), None if none."""
+    return min((dt.datetime.fromisoformat(t) for t in stamps if t), default=None)
+
+
+def red_since(failures):
+    """The earliest failure time of (name, time) pairs, as an ISO timestamp, "" if none has a time."""
+    first = earliest(when for _, when in failures)
+    return first.isoformat() if first else ""
+
+
 def stale_dashboards(headers):
     """Dashboards with updates awaiting their schedule and no change in DASHBOARD_STALE_DAYS.
 
@@ -257,7 +297,7 @@ def stale_dashboards(headers):
 
 
 def github_failed_checks(api, sha, headers):
-    """The names of the failed check runs on sha.
+    """The failed check runs on sha, as (name, when it failed).
 
     A fine-grained token can't read check runs (403, or 404 on a private
     repository), so then the failed Actions workflow runs are named instead,
@@ -265,12 +305,12 @@ def github_failed_checks(api, sha, headers):
     """
     try:
         runs = fetch(f"{api}/commits/{sha}/check-runs?per_page=100", headers)["check_runs"]
-        return [run["name"] for run in runs if run["conclusion"] in FAILED_CONCLUSIONS]
+        return [(run["name"], run.get("completed_at") or "") for run in runs if run["conclusion"] in FAILED_CONCLUSIONS]
     except urllib.error.HTTPError as e:
         if e.code not in (403, 404):
             raise
     runs = fetch(f"{api}/actions/runs?head_sha={sha}&per_page=100", headers)["workflow_runs"]
-    return [run["name"] for run in runs if run["conclusion"] in FAILED_RUN_CONCLUSIONS]
+    return [(run["name"], run.get("updated_at") or "") for run in runs if run["conclusion"] in FAILED_RUN_CONCLUSIONS]
 
 
 def github_headers():
@@ -328,9 +368,14 @@ def github():
         api = f"{GITHUB_API}/repos/{repo}"
         pull = fetch(f"{api}/pulls/{pr['number']}", headers)
         sha = pull["head"]["sha"]
-        failed = github_failed_checks(api, sha, headers)
+        failures = github_failed_checks(api, sha, headers)
         statuses = fetch(f"{api}/commits/{sha}/status?per_page=100", headers)["statuses"]
-        failed += [status["context"] for status in statuses if status["state"] in ("failure", "error")]
+        failures += [
+            (status["context"], status.get("updated_at") or "")
+            for status in statuses
+            if status["state"] in ("failure", "error")
+        ]
+        failed = [name for name, _ in failures]
         labels = {label["name"] for label in pr["labels"]}
         found = item(
             "GitHub",
@@ -343,6 +388,7 @@ def github():
             failed,
             pull.get("mergeable_state", ""),
             STUCK_AUTOMERGE_DAYS,
+            red_since(failures),
         )
         items.append(found)
     return items + github_others(headers) + stale_dashboards(headers)
@@ -374,11 +420,13 @@ def gitlab():
         # The MR list leaves out the pipeline; the single MR has it.
         single = fetch(f"{api}/projects/{mr['project_id']}/merge_requests/{mr['iid']}", headers)
         pipeline = single.get("head_pipeline")
-        failed = []
+        failed, failures = [], []
         if pipeline and pipeline["status"] == "failed":
             project = pipeline.get("project_id", mr["project_id"])
             jobs = pages(f"{api}/projects/{project}/pipelines/{pipeline['id']}/jobs?scope%5B%5D=failed", headers)
-            failed = [job["name"] for job in jobs if not job.get("allow_failure")] or [f"pipeline {pipeline['id']}"]
+            failures = [(job["name"], job.get("finished_at") or "") for job in jobs if not job.get("allow_failure")]
+            failures = failures or [(f"pipeline {pipeline['id']}", pipeline.get("updated_at") or "")]
+            failed = [name for name, _ in failures]
         found = item(
             "GitLab",
             repo,
@@ -390,6 +438,7 @@ def gitlab():
             failed,
             single.get("detailed_merge_status", ""),
             STUCK_AUTOMERGE_DAYS,
+            red_since(failures),
         )
         items.append(found)
     return items
@@ -411,14 +460,26 @@ def forgejo():
                 continue
             status_url = f"{api}/repos/{repo}/commits/{pr['head']['sha']}/status?limit=50"
             combined = fetch(status_url, headers, FORGEJO_TIMEOUT)
-            failed = []
+            failures = []
             if combined["state"] in ("failure", "error"):
                 statuses = combined.get("statuses") or []
-                failed = [s["context"] for s in statuses if s["status"] in ("failure", "error")] or ["combined status"]
+                failures = [
+                    (s["context"], s.get("updated_at") or "") for s in statuses if s["status"] in ("failure", "error")
+                ] or [("combined status", "")]
             labels = {label["name"] for label in pr["labels"]}
-            items.append(
-                item("Forgejo", repo, pr["title"], pr["html_url"], labels, pr["created_at"], pr["body"], failed)
+            failed = [name for name, _ in failures]
+            found = item(
+                "Forgejo",
+                repo,
+                pr["title"],
+                pr["html_url"],
+                labels,
+                pr["created_at"],
+                pr["body"],
+                failed,
+                red_since=red_since(failures),
             )
+            items.append(found)
     return items
 
 
@@ -779,6 +840,49 @@ def render(items, new):
     return "\n".join(lines)
 
 
+def informational(entry):
+    """Whether the entry waits for you without being a problem: only manual review or a PR that isn't Renovate's."""
+    return bool(entry["reasons"]) and set(entry["reasons"]) <= INFO_REASONS
+
+
+def pr_number(entry):
+    """The PR or MR number in the entry's URL, None for an entry that isn't a PR."""
+    match = re.search(r"/(?:pull|pulls|merge_requests)/(\d+)$", entry["url"])
+    return match.group(1) if match and "status" not in entry and "updated" not in entry else None
+
+
+def review_requests(entries):
+    """Ask REVIEWER to review each PR listed as a problem; return a note for each the forge refused."""
+    notes = []
+    for entry in entries:
+        number = pr_number(entry)
+        if number is None:
+            continue
+        try:
+            if entry["forge"] == "GitHub":
+                body = json.dumps({"reviewers": [REVIEWER]}).encode()
+                url = f"{GITHUB_API}/repos/{entry['repo']}/pulls/{number}/requested_reviewers"
+                fetch(url, github_headers() | {"Content-Type": "application/json"}, data=body)
+            elif entry["forge"] == "GitLab":
+                api, headers = gitlab_api(), gitlab_headers() | {"Content-Type": "application/json"}
+                users = fetch(f"{api}/users?username={urllib.parse.quote(REVIEWER)}", headers)
+                if not users:
+                    raise ValueError(f"no GitLab user {REVIEWER}")
+                project = urllib.parse.quote(entry["repo"], safe="")
+                mr = fetch(f"{api}/projects/{project}/merge_requests/{number}", headers)
+                ids = sorted({user["id"] for user in mr.get("reviewers", [])} | {users[0]["id"]})
+                body = json.dumps({"reviewer_ids": ids}).encode()
+                fetch(f"{api}/projects/{project}/merge_requests/{number}", headers, data=body, method="PUT")
+            else:
+                body = json.dumps({"reviewers": [REVIEWER]}).encode()
+                url = f"{forgejo_api()}/repos/{entry['repo']}/pulls/{number}/requested_reviewers"
+                headers = {"Authorization": f"token {FORGEJO_TOKEN}", "Content-Type": "application/json"}
+                fetch(url, headers, FORGEJO_TIMEOUT, data=body)
+        except (OSError, ValueError) as e:
+            notes.append(f"Could not ask {REVIEWER} to review {entry['url']} ({e}).")
+    return notes
+
+
 def holds_due(state):
     """Whether the version holds go out today: every fourth Monday, on the first run after they're on, and
     on the run after one that failed to deliver them."""
@@ -819,28 +923,66 @@ def run():
     today = NOW.date().isoformat()
     reminder = NOW.weekday() == 0 and state.get("last_sent") != today
     sent, delivered = sent_before & current, True
-    listed = items + (holds if holds_today else [])
-    what = "PR(s)" if all("updated" not in e and "status" not in e for e in listed) else "item(s)"
-    if (items and (new or reminder)) or holds_today:
-        fresh = sum(1 for entry in items if new & set(keys(entry)))
+    due_holds = holds if holds_today else []
+    if INFO_URL:
+        problems = [entry for entry in items if not informational(entry)]
+        messages = [
+            (problems, problems, "need you", False),
+            (
+                [e for e in items if informational(e)] + due_holds,
+                [e for e in items if informational(e)],
+                "wait for you",
+                True,
+            ),
+        ]
+    else:
+        messages = [(items + due_holds, items, "need you", False)]
+    problems_new = [e for e in items if not informational(e) and new & set(keys(e))]
+    reviewer_notes = review_requests(problems_new) if REVIEWER else []
+    any_sent = False
+    for listed, part, phrase, silent in messages:
+        part_keys = {key for entry in part for key in keys(entry)}
+        holds_here = bool(holds_today) and any(entry in holds for entry in listed)
+        if not ((part and (new & part_keys or reminder)) or holds_here):
+            continue
+        what = "PR(s)" if all("updated" not in e and "status" not in e for e in listed) else "item(s)"
+        fresh = sum(1 for entry in part if new & set(keys(entry)))
         if fresh:
             why = f", {fresh} new"
-        elif reminder and items:
+        elif reminder and part:
             why = " (Monday reminder)"
         else:
             why = " (version hold reminder)"
-        title = f"Renovate: {len(listed)} {what} need you{why}"
-        body = render(listed, new) + "".join(f"\n\n{error}" for error in errors)
-        delivered = report.send(notify, APPRISE_URL, title, body, "info")
-        if delivered:
-            sent, state["last_sent"] = current, today
-        if holds_today:
-            state["holds_pending"] = not delivered
-            if delivered:
+        title = f"Renovate: {len(listed)} {what} {phrase}{why}"
+        body = render(listed, new)
+        if not silent:
+            body += "".join(f"\n\n{error}" for error in errors)
+            ok = report.send(notify, APPRISE_URL, title, body, "info")
+        else:
+            ok = report.post_silent(INFO_URL, title, body)
+        if ok:
+            sent |= part_keys
+            any_sent = True
+        delivered = delivered and ok
+        if holds_here:
+            state["holds_pending"] = not ok
+            if ok:
                 state["holds_last_sent"] = today
+    if any_sent and delivered:
+        sent = current
+    if any_sent:
+        state["last_sent"] = today
     holds_found = (f"Version hold: {e['title']}" for e in holds)
     urls = (e["url"] for e in items)
-    print(f"{len(items)} {what} need you, {len(new)} new reason(s)", *urls, *holds_found, *errors, sep="\n")
+    print(
+        f"{len(items)} {'PR(s)' if all('updated' not in e and 'status' not in e for e in items) else 'item(s)'} "
+        f"need you, {len(new)} new reason(s)",
+        *urls,
+        *holds_found,
+        *errors,
+        *reviewer_notes,
+        sep="\n",
+    )
 
     state.update(items=read, sent=sorted(sent))
     with open(STATE + ".tmp", "w") as f:

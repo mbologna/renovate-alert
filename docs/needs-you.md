@@ -51,10 +51,18 @@ Its CI failed when a check on its head commit failed:
 - Forgejo: the combined commit status is `failure` or `error`. The failing
   contexts are named, or `combined status` if none is.
 
-Pending or running CI doesn't count.
+Pending or running CI doesn't count, and neither does CI that has been red for
+less than `RED_PR_HOURS` (default 24, `0`: at once): Renovate's own rebases and
+re-runs clear many failures first. The time counts from the earliest failure on
+the head commit: a GitHub check run's `completed_at` (a workflow run's
+`updated_at`, a commit status's `updated_at`), a GitLab failed job's
+`finished_at` (the pipeline's `updated_at`), a Forgejo status's `updated_at`,
+or the PR's creation where the forge gives no time. A new commit on the branch
+starts the count again.
 
 Its automerge didn't happen when, on GitHub or GitLab, it has
-`AUTOMERGE_LABEL`, isn't listed for either reason above, and has been open
+`AUTOMERGE_LABEL`, isn't listed for either reason above, has no red check (even
+one younger than `RED_PR_HOURS`), and has been open
 `STUCK_AUTOMERGE_DAYS` (default 8, `0`: off). Something keeps it from merging
 that no failed check shows: a required check that never reports, a merge
 conflict, a branch rule. The forge's merge state is quoted under it (GitHub's
@@ -63,6 +71,23 @@ conflict, a branch rule. The forge's merge state is quoted under it (GitHub's
 creates a branch only once its updates have passed their age gate, so the days
 count from a PR that could merge. On Forgejo the run log check reports these
 for the dashboard's repository (`OPEN_AUTOMERGE_DAYS`, in [checks.md](checks.md)).
+
+## Problems and the rest
+
+By default every entry goes into the one message. With `NEEDS_YOU_INFO_URL` set,
+the entries that wait for you without being a problem go there instead, as a
+silent message of their own (Apprise's tag `info`, like the report's good half):
+a PR held only for manual review, a PR that isn't Renovate's, and the version
+holds. `APPRISE_URL` then gets the problems only: red CI, an automerge that
+didn't happen, a repository Renovate stopped visiting, and the upkeep checks.
+Each message follows the new-or-Monday rule by itself.
+
+With `NEEDS_YOU_REVIEWER` set to a login, each PR that newly appears as a
+problem gets that login as a reviewer: on GitHub through `requested_reviewers`
+(the token needs pull requests write), on GitLab added to the MR's
+`reviewer_ids` (the user is looked up by name), on Forgejo through
+`requested_reviewers`. A forge that refuses (a read-only token, the PR's own
+author) is noted in the job log; the run doesn't fail for it.
 
 ## PRs that aren't Renovate's
 
