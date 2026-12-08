@@ -89,6 +89,31 @@ problem gets that login as a reviewer: on GitHub through `requested_reviewers`
 `requested_reviewers`. A forge that refuses (a read-only token, the PR's own
 author) is noted in the job log; the run doesn't fail for it.
 
+## A rebase before the alert
+
+Many red Renovate PRs need nothing but a rebase: a branch behind a main that
+already has the fix, or a lock file that caught a release before its wheels
+were out (uv's `exclude-newer`). With `REBASE_RED_PR_HOURS` above 0 (default 0:
+off), renovate-alert ticks Renovate's rebase checkbox for you, on GitHub,
+GitLab and Forgejo, on a Renovate PR whose head commit has been red that many
+hours (counted as for `RED_PR_HOURS`), and on an automerge PR listed because it
+didn't merge. It edits the PR body (an MR's description on GitLab), replacing
+the first `- [ ] <!-- rebase-check -->` with `- [x] <!-- rebase-check -->`, and
+Renovate rebases the branch on its next visit. A PR whose body has no unticked
+checkbox, ticked already or without one, is left alone.
+
+Each PR is asked once, ever: `rebase_requested` in the state file keeps the
+URLs asked and the day, and a URL goes once its PR is no longer open (not on a
+run that couldn't read one of the forges). A PR still red after its rebase is
+listed as usual: the new head's CI starts the `RED_PR_HOURS` count again.
+
+A PR asked in this run stays off this run's list, as Renovate is about to
+replace its head, and the job log says `Asked Renovate to rebase <URL>; not
+listed this run.` A PR also held for manual review stays listed for that. Set
+`REBASE_RED_PR_HOURS` below `RED_PR_HOURS` to try the rebase before the PR is
+ever listed. A forge that refuses the edit is noted in the job log, and the PR
+is listed as usual and asked again on the next run; the run doesn't fail for it.
+
 ## PRs that aren't Renovate's
 
 With `OPEN_PR_DAYS` above 0 (default 0: off), every other open PR is listed
@@ -148,7 +173,7 @@ accept the needs-you message; it is retried next run.`
 
 ## Tokens
 
-All read-only:
+All read-only, unless `NEEDS_YOU_REVIEWER` or `REBASE_RED_PR_HOURS` is set:
 
 - GitHub: a fine-grained token for the owner's repositories, private ones
   included, with Pull requests, Issues, Contents, Commit statuses and Actions
@@ -160,6 +185,12 @@ All read-only:
 - GitLab: a personal, group or project access token with `read_api`.
   `GITLAB_USAGE` also needs the token's user to own the namespace.
 - Forgejo: a token with `read:repository` and `read:issue`.
+
+`NEEDS_YOU_REVIEWER` and `REBASE_RED_PR_HOURS` write to the PRs. On GitHub
+that takes Pull requests set to read and write on the repositories (a
+fine-grained token gets no write access to public repositories by default, so
+list them) or a classic token with the `repo` scope (`public_repo` for public
+repositories only); on GitLab the `api` scope; on Forgejo `write:repository`.
 
 ## Example
 

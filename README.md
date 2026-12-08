@@ -66,7 +66,8 @@ issue on the same forges, Renovate's dashboards left out.
 `NEEDS_YOU=on` sends the entries above as a second message, apart from the
 digest, grouped by forge and repository with each one's reason and age;
 `NEEDS_YOU=only` sends it alone. It goes out when something new appears, and as
-a Monday reminder while the list isn't empty.
+a Monday reminder while the list isn't empty. With `REBASE_RED_PR_HOURS`, a red
+or unmerged Renovate PR first gets one rebase, by ticking Renovate's checkbox.
 
 ## One report
 
@@ -102,7 +103,7 @@ docker run --rm \
 The image runs as uid 1000, works with a read-only root filesystem and writes
 only to `STATE_DIR` (`LOG_DIR` unless set). `RENOVATE_TOKEN` needs read access
 to `REPOSITORY`'s issues and PRs (Forgejo scopes `read:repository` and
-`read:issue`); the read-only needs-you tokens are listed in
+`read:issue`); the needs-you tokens, read-only unless a check writes to PRs, are listed in
 [docs/needs-you.md](docs/needs-you.md#tokens).
 
 ## Configuration
@@ -152,6 +153,7 @@ Every variable the code reads:
 | `RED_PR_HOURS` | `24` | Hours a Renovate PR's CI must stay red before it is listed; `0`: at once |
 | `NEEDS_YOU_INFO_URL` | (unset) | Where the entries that aren't problems go, silently (manual review, others' PRs, version holds); unset: the one message |
 | `NEEDS_YOU_REVIEWER` | (unset) | Login asked to review each PR newly listed as a problem |
+| `REBASE_RED_PR_HOURS` | `0` | Hours a Renovate PR's CI must stay red (or an automerge PR stay unmerged, as listed) before its rebase checkbox is ticked, once per PR; `0`: off |
 | `NEEDS_YOU_STATE_FILE` | `needs-you-state.json` | State file of this check, in `STATE_DIR` |
 | **Open issues** | | |
 | `OPEN_ISSUES` | `off` | `on`: every Monday, list the open issues on the forges the needs-you check reads |
