@@ -21,6 +21,13 @@ NEEDS_YOU_INFO_URL set, the entries that wait for you without being a problem
 silent message of their own, and APPRISE_URL gets the problems only. With
 NEEDS_YOU_REVIEWER set, a PR listed as a problem gets that login as a reviewer.
 
+With REBASE_RED_PR_HOURS set, a Renovate PR whose CI has stayed red that many
+hours, or an automerge PR listed because it didn't merge, first gets Renovate's
+rebase checkbox ticked, once per PR ever: a branch behind a main that already
+has the fix, or a lock file resolved before its wheels were out, clears with
+nothing more. The PR stays off the list for that run, as Renovate is about to
+replace its head; the new head's CI starts the RED_PR_HOURS count again.
+
 The message goes out when something new appears, and again every Monday as a
 reminder while the list is not empty. What was last sent is kept in
 STATE_DIR (default LOG_DIR)/needs-you-state.json, keyed by PR URL and reason, so a PR that merely
@@ -80,6 +87,10 @@ INFO_URL = os.environ.get("NEEDS_YOU_INFO_URL", "")
 # The login asked to review a PR that is listed as a problem (red, or an
 # automerge that never happened). Empty: nobody is asked.
 REVIEWER = os.environ.get("NEEDS_YOU_REVIEWER", "")
+# A Renovate PR whose CI has stayed red this many hours, or an automerge PR
+# listed as not merged, gets Renovate's rebase checkbox ticked, once per PR.
+# 0: off.
+REBASE_RED_PR_HOURS = int(os.environ.get("REBASE_RED_PR_HOURS") or 0)
 
 
 def switch(name):
@@ -154,6 +165,9 @@ MANUAL_REVIEW = "manual review"
 INFO_REASONS = {MANUAL_REVIEW, NOT_MERGED}
 # The reader name of the version holds, which are listed every fourth Monday only.
 HOLDS = "Version holds"
+# Renovate's rebase checkbox in a PR body, as it writes it and once ticked.
+REBASE_BOX = "- [ ] <!-- rebase-check -->"
+REBASE_TICKED = "- [x] <!-- rebase-check -->"
 GIB = 1024**3
 
 NOW = dt.datetime.now(dt.UTC)
@@ -226,6 +240,18 @@ def item(forge, repo, title, url, labels, created, body, failed, merge_state="",
         return None
     entry = {"forge": forge, "repo": repo, "title": title, "url": url, "created": created}
     return entry | {"reasons": reasons, "note": note}
+
+
+def renovate_pr(found, forge, repo, number, url, body, failed, red_since):
+    """A reader's record of an open Renovate PR: its list entry (a stub without reasons when it isn't listed)
+    with what a rebase request needs under "_pr", which run() takes out before anything else sees the entry.
+
+    red_since: when its CI went red, or its creation where the forge gives no time.
+    """
+    red = bool(failed) and hours_since(red_since) >= REBASE_RED_PR_HOURS
+    stuck = found is not None and NOT_AUTOMERGED in found["reasons"]
+    pr = {"forge": forge, "repo": repo, "number": number, "url": url, "body": body or "", "due": red or stuck}
+    return (found or {"url": url, "reasons": []}) | {"_pr": pr}
 
 
 def due(created):
@@ -377,6 +403,7 @@ def github():
         ]
         failed = [name for name, _ in failures]
         labels = {label["name"] for label in pr["labels"]}
+        since = red_since(failures)
         found = item(
             "GitHub",
             repo,
@@ -388,9 +415,10 @@ def github():
             failed,
             pull.get("mergeable_state", ""),
             STUCK_AUTOMERGE_DAYS,
-            red_since(failures),
+            since,
         )
-        items.append(found)
+        url, created = pr["html_url"], pr["created_at"]
+        items.append(renovate_pr(found, "GitHub", repo, pr["number"], url, pr["body"], failed, since or created))
     return items + github_others(headers) + stale_dashboards(headers)
 
 
@@ -427,6 +455,7 @@ def gitlab():
             failures = [(job["name"], job.get("finished_at") or "") for job in jobs if not job.get("allow_failure")]
             failures = failures or [(f"pipeline {pipeline['id']}", pipeline.get("updated_at") or "")]
             failed = [name for name, _ in failures]
+        since = red_since(failures)
         found = item(
             "GitLab",
             repo,
@@ -438,9 +467,10 @@ def gitlab():
             failed,
             single.get("detailed_merge_status", ""),
             STUCK_AUTOMERGE_DAYS,
-            red_since(failures),
+            since,
         )
-        items.append(found)
+        url, body, created = mr["web_url"], mr["description"], mr["created_at"]
+        items.append(renovate_pr(found, "GitLab", repo, mr["iid"], url, body, failed, since or created))
     return items
 
 
@@ -468,6 +498,7 @@ def forgejo():
                 ] or [("combined status", "")]
             labels = {label["name"] for label in pr["labels"]}
             failed = [name for name, _ in failures]
+            since = red_since(failures)
             found = item(
                 "Forgejo",
                 repo,
@@ -477,9 +508,10 @@ def forgejo():
                 pr["created_at"],
                 pr["body"],
                 failed,
-                red_since=red_since(failures),
+                red_since=since,
             )
-            items.append(found)
+            url, created = pr["html_url"], pr["created_at"]
+            items.append(renovate_pr(found, "Forgejo", repo, pr["number"], url, pr["body"], failed, since or created))
     return items
 
 
@@ -883,6 +915,52 @@ def review_requests(entries):
     return notes
 
 
+def request_rebases(prs, requested):
+    """Tick Renovate's rebase checkbox on each PR due a rebase that was never asked for one.
+
+    prs: the readers' "_pr" records. requested: {URL: date asked}, to which the PRs asked now are added.
+    Returns the URLs asked now and a note for each PR the forge refused. A PR whose body has no unticked
+    checkbox (ticked already, or none) is left alone.
+    """
+    asked, notes = set(), []
+    for pr in prs:
+        if not pr["due"] or pr["url"] in requested or REBASE_BOX not in pr["body"]:
+            continue
+        body = pr["body"].replace(REBASE_BOX, REBASE_TICKED, 1)
+        json_type = {"Content-Type": "application/json"}
+        try:
+            if pr["forge"] == "GitHub":
+                url = f"{GITHUB_API}/repos/{pr['repo']}/pulls/{pr['number']}"
+                fetch(url, github_headers() | json_type, data=json.dumps({"body": body}).encode(), method="PATCH")
+            elif pr["forge"] == "GitLab":
+                project = urllib.parse.quote(pr["repo"], safe="")
+                url = f"{gitlab_api()}/projects/{project}/merge_requests/{pr['number']}"
+                data = json.dumps({"description": body}).encode()
+                fetch(url, gitlab_headers() | json_type, data=data, method="PUT")
+            else:
+                url = f"{forgejo_api()}/repos/{pr['repo']}/pulls/{pr['number']}"
+                headers = {"Authorization": f"token {FORGEJO_TOKEN}"} | json_type
+                fetch(url, headers, FORGEJO_TIMEOUT, data=json.dumps({"body": body}).encode(), method="PATCH")
+        except (OSError, ValueError) as e:
+            notes.append(f"Could not ask Renovate to rebase {pr['url']} ({e}).")
+            continue
+        requested[pr["url"]] = NOW.date().isoformat()
+        asked.add(pr["url"])
+    return asked, notes
+
+
+def hold(entries, asked):
+    """The entries without the reasons of the PRs whose rebase was asked for in this run: Renovate is about to
+    replace their heads, so their CI and merge state say nothing yet. Manual review stays."""
+    out = []
+    for entry in entries:
+        if entry["url"] in asked:
+            entry = entry | {"reasons": [reason for reason in entry["reasons"] if reason == MANUAL_REVIEW]}
+        if entry["reasons"]:
+            out.append(entry)
+    return out
+
+
 def holds_due(state):
     """Whether the version holds go out today: every fourth Monday, on the first run after they're on, and
     on the run after one that failed to deliver them."""
@@ -901,17 +979,32 @@ def run():
     except FileNotFoundError, json.JSONDecodeError:
         state = {}
     previous = state.get("items", {})
-    read, errors, items = {}, [], []
+    read, errors, prs, all_read = {}, [], [], True
     for name, reader, what in readers:
         try:
-            read[name] = [entry for entry in reader() if entry]
+            found = [entry for entry in reader() if entry]
         except (OSError, ValueError) as e:
             # Keep the last good read, so a forge that is down for a day
             # neither drops its PRs from the list nor brings them back as new.
             errors.append(f"{name} could not be read ({e}); its {what} are as of the last check.")
             read[name] = previous.get(name, [])
-        if name != HOLDS:
-            items += read[name]
+            all_read = all_read and what != "PRs"
+            continue
+        prs += [entry.pop("_pr") for entry in found if "_pr" in entry]
+        read[name] = [entry for entry in found if entry["reasons"]]
+    rebase_notes = []
+    if REBASE_RED_PR_HOURS > 0:
+        requested = state.get("rebase_requested", {})
+        asked, rebase_notes = request_rebases(prs, requested)
+        rebase_notes = [f"Asked Renovate to rebase {url}; not listed this run." for url in sorted(asked)] + rebase_notes
+        read = {name: hold(entries, asked) for name, entries in read.items()}
+        # A PR is asked once ever; its URL goes once it is no longer open. A
+        # forge that couldn't be read says nothing of its PRs, so then none goes.
+        if all_read:
+            open_urls = {pr["url"] for pr in prs}
+            requested = {url: day for url, day in requested.items() if url in open_urls}
+        state["rebase_requested"] = requested
+    items = [entry for name, entries in read.items() if name != HOLDS for entry in entries]
     # The holds are no news on their own: they never count as new, and are
     # listed only on the days they are due.
     holds = read.get(HOLDS, [])
@@ -981,6 +1074,7 @@ def run():
         *holds_found,
         *errors,
         *reviewer_notes,
+        *rebase_notes,
         sep="\n",
     )
 

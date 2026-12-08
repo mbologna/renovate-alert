@@ -1484,3 +1484,176 @@ def test_reviewer_unknown_on_gitlab_is_noted(forges, monkeypatch, capsys):
         "Could not ask nobody to review https://gitlab.example/owner/app/-/merge_requests/5 (no GitLab user nobody)"
         in (capsys.readouterr().out)
     )
+
+
+RENOVATE_BODY = """This PR contains the following updates:
+
+---
+
+ - [ ] <!-- rebase-check -->If you want to rebase/retry this PR, check this box
+
+---
+"""
+TICKED_BODY = RENOVATE_BODY.replace("- [ ] <!-- rebase-check -->", "- [x] <!-- rebase-check -->")
+
+
+def writes(fake):
+    """The requests that changed something, as (method, URL, JSON sent)."""
+    return [(req.get_method(), req.full_url, json.loads(req.data)) for req, _ in fake.requests if req.data]
+
+
+def by_method(get, write):
+    """An answer to a URL read with GET and written with PATCH: get to the one, write to the other."""
+    return lambda req: get if req.get_method() == "GET" else write
+
+
+@pytest.fixture
+def rebases(forges, monkeypatch):
+    monkeypatch.setattr(ny, "REBASE_RED_PR_HOURS", 6)
+    return forges
+
+
+def test_rebase_ticks_the_box_once_and_holds_the_pr_for_the_run(rebases, monkeypatch, capsys):
+    fake, sent = rebases
+    automerge = ("dependencies", "automerge")
+    prs = [
+        github_pr(1, body=RENOVATE_BODY),  # red 30 hours: listed without the rebase
+        github_pr(2, body=RENOVATE_BODY),  # red 8 hours: not listed yet, rebased all the same
+        github_pr(3, body=RENOVATE_BODY),  # red 2 hours: neither
+        github_pr(4, labels=("manual-review",), body=RENOVATE_BODY),  # red and held: the review stays listed
+    ]
+    route_github(
+        fake,
+        prs,
+        checks={1: [failure("lint", 30)], 2: [failure("lint", 8)], 3: [failure("lint", 2)], 4: [failure("lint", 30)]},
+    )
+    for n in (1, 2, 4):
+        fake.routes[f"{GH}/repos/owner/app/pulls/{n}"] = by_method({"head": {"sha": f"sha{n}"}}, {})
+    route_gitlab(fake, [gitlab_mr(5, labels=automerge, days=10) | {"description": RENOVATE_BODY}])
+    fake.routes[f"{GL}/projects/owner%2Fapp/merge_requests/5"] = {}
+    route_forgejo(
+        fake,
+        [forgejo_pr(7, body=RENOVATE_BODY)],
+        combined={7: {"state": "failure", "statuses": [{"context": "lint", "status": "failure"}]}},
+    )
+    fake.routes[f"{FJ}/repos/owner/site/pulls/7"] = {}
+    assert ny.run() == []
+    assert writes(fake) == [
+        ("PATCH", f"{GH}/repos/owner/app/pulls/1", {"body": TICKED_BODY}),
+        ("PATCH", f"{GH}/repos/owner/app/pulls/2", {"body": TICKED_BODY}),
+        ("PATCH", f"{GH}/repos/owner/app/pulls/4", {"body": TICKED_BODY}),
+        ("PUT", f"{GL}/projects/owner%2Fapp/merge_requests/5", {"description": TICKED_BODY}),
+        ("PATCH", f"{FJ}/repos/owner/site/pulls/7", {"body": TICKED_BODY}),
+    ]
+    patch = next(req for req, _ in fake.requests if req.get_method() == "PATCH" and "forgejo" in req.full_url)
+    assert patch.get_header("Authorization") == "token fj-token"
+    # Renovate is about to replace their heads: only the manual review is listed.
+    title, body = sent[0]
+    assert title == "Renovate: 1 PR(s) need you, 1 new"
+    assert "update thing 4\n  manual review, open 3 days (new)\n" in body
+    out = capsys.readouterr().out
+    assert "Asked Renovate to rebase https://github.com/owner/app/pull/1; not listed this run." in out
+    assert "Asked Renovate to rebase https://forgejo.example/owner/site/pulls/7; not listed this run." in out
+    state = json.load(open(ny.STATE))
+    asked = (
+        "https://github.com/owner/app/pull/1",
+        "https://github.com/owner/app/pull/2",
+        "https://github.com/owner/app/pull/4",
+        "https://gitlab.example/owner/app/-/merge_requests/5",
+        "https://forgejo.example/owner/site/pulls/7",
+    )
+    assert state["rebase_requested"] == dict.fromkeys(asked, "2026-11-10")
+
+    # Still red a day later: thing 3 is due now; the others are never asked again, and are listed as red.
+    fake.requests.clear()
+    monkeypatch.setattr(ny, "NOW", TUESDAY + dt.timedelta(days=1))
+    assert ny.run() == []
+    assert writes(fake) == [("PATCH", f"{GH}/repos/owner/app/pulls/3", {"body": TICKED_BODY})]
+    title, body = sent[1]
+    assert "update thing 1\n  CI failed: lint" in body
+    assert "update python 5\n  automerge didn't merge" in body
+    assert "update traefik 7\n  CI failed: lint" in body
+
+
+def test_rebase_skips_a_pr_without_an_unticked_box(rebases, monkeypatch):
+    fake, sent = rebases
+    only(monkeypatch, "GitHub")
+    route_github(
+        fake,
+        [github_pr(1, body=TICKED_BODY), github_pr(2, body="No checkbox here.")],
+        checks={1: [failure("lint", 30)], 2: [failure("lint", 30)]},
+    )
+    assert ny.run() == []
+    assert writes(fake) == []
+    assert sent[0][0] == "Renovate: 2 PR(s) need you, 2 new"
+    assert json.load(open(ny.STATE))["rebase_requested"] == {}
+
+
+def test_rebase_refused_is_noted_and_the_pr_listed(rebases, monkeypatch, capsys):
+    fake, sent = rebases
+    only(monkeypatch, "GitHub", "GitLab")
+    route_github(fake, [github_pr(1, body=RENOVATE_BODY)], checks={1: [failure("lint", 30)]})
+    fake.routes[f"{GH}/repos/owner/app/pulls/1"] = by_method({"head": {"sha": "sha1"}}, 403)
+    route_gitlab(fake, [gitlab_mr(5, labels=("automerge",), days=10) | {"description": RENOVATE_BODY}])
+    fake.routes[f"{GL}/projects/owner%2Fapp/merge_requests/5"] = urllib.error.URLError("refused")
+    assert ny.run() == []
+    out = capsys.readouterr().out
+    assert "Could not ask Renovate to rebase https://github.com/owner/app/pull/1 (HTTP Error 403: error)." in out
+    assert "Could not ask Renovate to rebase https://gitlab.example/owner/app/-/merge_requests/5" in out
+    assert sent[0][0] == "Renovate: 2 PR(s) need you, 2 new"
+    # Not asked, so not counted: the next run tries again.
+    assert json.load(open(ny.STATE))["rebase_requested"] == {}
+
+
+def test_rebase_state_forgets_closed_prs_unless_a_forge_was_unread(rebases, monkeypatch):
+    fake, sent = rebases
+    only(monkeypatch, "GitHub", "Forgejo")
+    with open(ny.STATE, "w") as f:
+        json.dump(
+            {
+                "items": {},
+                "sent": [],
+                "rebase_requested": {
+                    "https://github.com/owner/app/pull/1": "2026-11-01",  # still open: kept, not asked again
+                    "https://github.com/owner/app/pull/9": "2026-11-01",  # merged since
+                    "https://forgejo.example/owner/site/pulls/8": "2026-11-01",
+                },
+            },
+            f,
+        )
+    route_github(fake, [github_pr(1, body=RENOVATE_BODY)], checks={1: [failure("lint", 30)]})
+    route_forgejo(fake, [])
+    # Forgejo is down: none of the URLs go, as its PRs are unknown.
+    fake.routes[f"{FJ}/repos/owner/site/pulls?state=open&limit=50&page=1"] = Responses(504, 504)
+    assert len(ny.run()) == 1
+    assert writes(fake) == []
+    assert len(json.load(open(ny.STATE))["rebase_requested"]) == 3
+    # Read again: only the open PR stays.
+    route_forgejo(fake, [])
+    assert ny.run() == []
+    assert json.load(open(ny.STATE))["rebase_requested"] == {"https://github.com/owner/app/pull/1": "2026-11-01"}
+
+
+def test_rebase_off_writes_nothing(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub", "GitLab")
+    with open(ny.STATE, "w") as f:
+        json.dump({"items": {}, "sent": []}, f)  # a state file from before rebases
+    route_github(fake, [github_pr(1, body=RENOVATE_BODY)], checks={1: [failure("lint", 30)]})
+    route_gitlab(fake, [gitlab_mr(5, labels=("automerge",), days=10) | {"description": RENOVATE_BODY}])
+    assert ny.run() == []
+    assert writes(fake) == []
+    assert sent[0][0] == "Renovate: 2 PR(s) need you, 2 new"
+    assert "rebase_requested" not in json.load(open(ny.STATE))
+
+
+def test_rebase_reads_a_state_file_from_before_rebases(rebases, monkeypatch):
+    fake, sent = rebases
+    only(monkeypatch, "GitHub")
+    with open(ny.STATE, "w") as f:
+        json.dump({"items": {}, "sent": []}, f)
+    route_github(fake, [github_pr(1, body=RENOVATE_BODY)], checks={1: [failure("lint", 30)]})
+    fake.routes[f"{GH}/repos/owner/app/pulls/1"] = by_method({"head": {"sha": "sha1"}}, {})
+    assert ny.run() == []
+    assert [url for _, url, _ in writes(fake)] == [f"{GH}/repos/owner/app/pulls/1"]
+    assert sent == []
