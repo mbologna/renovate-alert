@@ -85,11 +85,12 @@ def test_reports_log_and_dashboard_problems_once(env):
     ra.main()
     assert len(sent) == 1
     title, body = sent[0]
-    assert title == "Renovate (owner/infra): 3 new problem(s)"
+    assert title == "Renovate (owner/infra): 4 new problem(s)"
     assert "hit branchConcurrentLimit and skipped 1" in body
     assert "exited with an error" in body
     assert "Package lookup failures" in body
-    assert "timestamp-optional" not in body and "Could not determine resolved version" not in body
+    # A waived age gate is a rule to fix since 2026-12-09; the version re-read stays harmless.
+    assert "timestamp-optional" in body and "Could not determine resolved version" not in body
     assert body.endswith("Dashboard: https://forge.example/owner/infra/issues/7")
     ra.main()
     assert len(sent) == 1  # nothing new the second time

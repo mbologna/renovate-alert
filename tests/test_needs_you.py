@@ -159,11 +159,15 @@ def route_github(fake, prs, checks=None, statuses=None, dashboards=()):
         }
 
 
-def route_gitlab(fake, mrs=(), pipelines=None, jobs=None):
-    """A user namespace: the group listing 404s and the MRs come project by project."""
+GL_DASHBOARDS = "issues?state=opened&in=title&search=Dependency%20Dashboard&per_page=100&page=1"
+
+
+def route_gitlab(fake, mrs=(), pipelines=None, jobs=None, dashboards=()):
+    """A user namespace: the group listing 404s and the MRs and dashboards come project by project."""
     fake.routes[f"{GL}/groups/owner/merge_requests?state=opened&per_page=100&page=1"] = 404
     fake.routes[f"{GL}/users/owner/projects?archived=false&simple=true&per_page=100&page=1"] = [{"id": 11}]
     fake.routes[f"{GL}/projects/11/merge_requests?state=opened&per_page=100&page=1"] = list(mrs)
+    fake.routes[f"{GL}/projects/11/{GL_DASHBOARDS}"] = list(dashboards)
     for mr in mrs:
         fake.routes[f"{GL}/projects/11/merge_requests/{mr['iid']}"] = mr | {
             "head_pipeline": (pipelines or {}).get(mr["iid"])
@@ -379,8 +383,8 @@ def test_github_dashboard_stale_days(forges, monkeypatch, days, stale_days, flag
     route_github(fake, [], dashboards=[dashboard(days=days)])
     ny.run()
     assert bool(sent) == flagged
-    if not stale_days:  # 0 turns the check off: no search at all
-        assert all("is%3Aissue" not in req.full_url for req, _ in fake.requests)
+    if not stale_days:  # 0 turns the staleness check off; the search still reads the dashboards' problems
+        assert any("is%3Aissue" in req.full_url for req, _ in fake.requests)
 
 
 def test_github_dashboard_title_is_configurable(forges, monkeypatch):
@@ -437,8 +441,11 @@ def test_gitlab_group_namespace(forges, monkeypatch):
     mr = gitlab_mr(1) | {"references": {"full": "owner/sub/app!1"}}
     fake.routes[f"{GL}/groups/owner/merge_requests?state=opened&per_page=100&page=1"] = [mr]
     fake.routes[f"{GL}/projects/11/merge_requests/1"] = mr | {"head_pipeline": None}
+    fake.routes[f"{GL}/groups/owner/{GL_DASHBOARDS}"] = [gitlab_dashboard("owner/sub/app", PROBLEMS_BODY)]
     ny.run()
-    assert sent[0][1].startswith("GitLab owner/sub/app\n- chore(deps): update python 1\n  manual review")
+    assert sent[0][1].startswith("GitLab owner/sub/app\n")
+    assert "- chore(deps): update python 1\n  manual review" in sent[0][1]
+    assert "- ⚠️ WARN: Base branch does not exist\n  Repository Problem on the Dependency Dashboard" in sent[0][1]
 
 
 def test_forgejo_failed_status_and_pagination(forges, monkeypatch):
@@ -1657,3 +1664,80 @@ def test_rebase_reads_a_state_file_from_before_rebases(rebases, monkeypatch):
     assert ny.run() == []
     assert [url for _, url, _ in writes(fake)] == [f"{GH}/repos/owner/app/pulls/1"]
     assert sent == []
+
+
+PROBLEMS_BODY = """This issue lists Renovate updates.
+
+## Repository Problems
+
+These problems occurred while renovating this repository.
+
+ - ⚠️ WARN: Base branch does not exist
+ - ⚠️ WARN: Could not determine resolved version after updating package file; skipping pending-version check
+
+> [!WARNING]
+> Renovate failed to look up the following dependencies: `Failed to look up pypi package pillow: no-result`.
+>
+> Files affected: `app/pyproject.toml`
+
+## Awaiting Schedule
+
+ - [ ] <!-- unschedule-branch=renovate/maintenance -->chore(deps): update dependencies (maintenance)
+"""
+
+
+def gitlab_dashboard(repo="owner/app", body=PROBLEMS_BODY, title=DASHBOARD_TITLE):
+    return {
+        "title": title,
+        "web_url": f"https://gitlab.example/{repo}/-/issues/1",
+        "references": {"full": f"{repo}#1"},
+        "description": body,
+    }
+
+
+def test_dashboard_problems_reads_bullets_and_lookup_warnings():
+    assert ny.dashboard_problems(PROBLEMS_BODY) == [
+        "⚠️ WARN: Base branch does not exist",
+        "Renovate failed to look up the following dependencies: `Failed to look up pypi package pillow: no-result`."
+        " Files affected: `app/pyproject.toml`",
+    ]
+    # A warning block that ends the body, a waived age gate (a problem since 2026-12-09), no body at all.
+    tail = "## Repository Problems\n\n - WARN: timestamp-optional, proceeding\n\n> [!WARNING]\n> Last words"
+    assert ny.dashboard_problems(tail) == ["WARN: timestamp-optional, proceeding", "Last words"]
+    assert ny.dashboard_problems(None) == []
+    assert ny.dashboard_problems("## Awaiting Schedule\n\n - [ ] something") == []
+
+
+def test_github_dashboard_problems_keyed_per_problem(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub")
+    route_github(fake, [], dashboards=[dashboard("owner/app", body=PROBLEMS_BODY, days=0)])
+    ny.run()
+    title, body = sent[0]
+    assert title == "Renovate: 2 item(s) need you, 2 new"
+    assert body.startswith(
+        "GitHub owner/app\n- ⚠️ WARN: Base branch does not exist\n"
+        "  Repository Problem on the Dependency Dashboard (new)\n  https://github.com/owner/app/issues/1\n"
+    )
+    assert "Could not determine resolved version" not in body
+    # A problem clears and another appears: only the new one is news.
+    changed = PROBLEMS_BODY.replace("Base branch does not exist", "Lock file update failed")
+    route_github(fake, [], dashboards=[dashboard("owner/app", body=changed, days=0)])
+    ny.run()
+    assert len(sent) == 2
+    assert "Lock file update failed\n  Repository Problem on the Dependency Dashboard (new)" in sent[1][1]
+    assert (
+        "pillow: no-result`. Files affected: `app/pyproject.toml`\n  Repository Problem on the Dependency Dashboard\n"
+        in sent[1][1]
+    )
+
+
+def test_gitlab_dashboard_problems_in_a_user_namespace(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitLab")
+    other = gitlab_dashboard("owner/app", title="Some other issue")  # the search also finds this
+    route_gitlab(fake, dashboards=[gitlab_dashboard("owner/app"), other])
+    ny.run()
+    body = sent[0][1]
+    assert body.startswith("GitLab owner/app\n- ⚠️ WARN: Base branch does not exist\n")
+    assert body.count("Repository Problem on the Dependency Dashboard") == 2

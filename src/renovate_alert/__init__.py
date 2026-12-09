@@ -99,19 +99,6 @@ STUCK_PINS = os.environ.get("STUCK_PINS", "on").lower()
 if STUCK_PINS not in ("on", "off"):
     sys.exit("STUCK_PINS is on or off.")
 
-# Dashboard Repository Problems that are expected, so never reported.
-HARMLESS_PROBLEMS = (
-    # Rules that opt out of the age gate on purpose (minimumReleaseAgeBehaviour
-    # timestamp-optional) log this for every such update.
-    "timestamp-optional, proceeding",
-    # After updating a file, Renovate re-reads it to check that no version
-    # still inside minimumReleaseAge got pulled in; when it can't find a
-    # version to compare it skips that extra check and logs this. Terraform
-    # provider and lock file branches trigger it on every run, and the update
-    # itself goes ahead normally.
-    "Could not determine resolved version after updating package file",
-)
-
 # Run log lines that mean the run failed. An ExternalHostError (a registry or
 # forge timing out, e.g. gitlab.com ETIMEDOUT on 2026-10-21) aborts the whole
 # repository, yet Renovate exits 0 unless exitCodeForErrors is set, so the Job
@@ -528,8 +515,8 @@ def check_renovate():
         for dep in sorted(deps) or ["an unnamed dependency"]:
             problems[f"dateless:{repo}:{dep}"] = (
                 f"{dep} ({repo}): a release has no release date, so minimumReleaseAge holds it pending for good. "
-                "Look it up in a datasource that dates releases, or give it minimumReleaseAgeBehaviour "
-                "timestamp-optional."
+                "Look it up in a datasource that dates releases, or give it minimumReleaseAge 0 days "
+                "or a manual review."
             )
 
     # A repository whose newest run failed; one that recovered since is fine.
@@ -596,13 +583,8 @@ def check_forge(problems, seen, current):
     # 2. The dashboard: problems, and anything stuck in one state too long.
     body = get(f"issues/{DASHBOARD}")["body"]
     secs = sections(body)
-    repo_problems = [
-        line[3:].strip()
-        for line in secs.get("Repository Problems", [])
-        if line.startswith(" - ") and not any(harmless in line for harmless in HARMLESS_PROBLEMS)
-    ]
     # One key per line: a line appearing or clearing must not re-send the others.
-    for line in repo_problems:
+    for line in needs_you.dashboard_problems(body):
         problems[f"repo-problem:{line}"] = f"Dashboard Repository Problem: {line}"
 
     for section, limit, what in (

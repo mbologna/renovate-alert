@@ -117,8 +117,10 @@ holds. Each `"depName"` in that record is reported once per repository while it
 stays held (`an unnamed dependency` if none is named). The dashboard's Pending
 Status Checks lists a branch only when every update in it is pending, so this
 line is the only sign of a dateless update grouped with dated ones. The fix is
-a datasource that dates releases, or `minimumReleaseAgeBehaviour`
-`timestamp-optional` for that dependency.
+a datasource that dates releases, or, where waiting protects nothing,
+`minimumReleaseAge: "0 days"` or a manual review for that dependency; not
+`minimumReleaseAgeBehaviour: timestamp-optional`, which waives the gate and
+lists a Repository Problem on every run.
 
 ## Overdue updates
 
@@ -164,10 +166,12 @@ or 504, a network error or a timeout, waiting 10 then 20 seconds, with a
 the digest goes out; the logs stay unread, so the next run reports them.
 
 Each ` - ` line under the dashboard's `## Repository Problems` heading is a
-problem of its own. Two expected lines are skipped: `timestamp-optional,
-proceeding` (rules that opt out of the age gate log it for every update) and
-`Could not determine resolved version after updating package file` (Terraform
-provider and lock file branches log it every run, and the update goes ahead).
+problem of its own, and so is each `> [!WARNING]` block (a failed dependency
+lookup), its lines joined. One expected line is skipped: `Could not determine
+resolved version after updating package file` (Terraform provider and lock file
+branches log it every run, and the update goes ahead). `timestamp-optional,
+proceeding` was skipped too until 2026-12-09; a waived age gate is now a rule to
+fix (see `needs_you.HARMLESS_PROBLEMS`).
 
 Stuck updates are the unchecked items ` - [ ] <!-- ...=renovate/... -->` under
 `## Rate-Limited` and `## Pending Status Checks`, with `chore(deps): ` cut from
