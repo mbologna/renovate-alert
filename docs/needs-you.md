@@ -140,6 +140,17 @@ months, and is not listed. The default suits schedules that come round at least
 weekly; raise `DASHBOARD_STALE_DAYS` for longer ones, or set it to `0` to turn
 this off. The entry links the dashboard and says how many days it has been.
 
+## Dashboard problems
+
+On GitHub and GitLab, every Repository Problem on a Dependency Dashboard (an
+open issue titled exactly `DASHBOARD_TITLE`) is an entry of its own: each
+` - ` line under `## Repository Problems`, and each `> [!WARNING]` block of a
+failed lookup, minus the harmless lines in `HARMLESS_PROBLEMS`. On GitHub the
+dashboards come from the same search as the stale ones; on GitLab from each
+project's issues (`in=title&search=Dependency Dashboard`), or the group's. The
+key holds the problem, so one appearing or clearing never re-sends the others.
+Forgejo's dashboard is the run log check's (`FORGE_API`).
+
 ## The message
 
 Entries are grouped by forge and repository. Each has its title, a status line

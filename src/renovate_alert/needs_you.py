@@ -10,7 +10,9 @@ GitLab an automerge PR still open after STUCK_AUTOMERGE_DAYS needs you too:
 something keeps it from merging that no failed check shows. On GitHub it
 also lists a repository whose Dependency Dashboard still has updates awaiting
 their schedule after DASHBOARD_STALE_DAYS without a change: the Renovate app
-has not visited it for a whole schedule window. With OPEN_PR_DAYS set, the
+has not visited it for a whole schedule window. On GitHub and GitLab each
+Repository Problem on a Dependency Dashboard is listed too, a failed lookup
+included. With OPEN_PR_DAYS set, the
 PRs that aren't Renovate's join the list once they are that many days old.
 
 A red PR is listed once its CI has stayed red for RED_PR_HOURS (default 24):
@@ -70,6 +72,8 @@ AUTOMERGE_LABEL = os.environ.get("AUTOMERGE_LABEL", "renovate-automerge")
 MANUAL_REVIEW_LABEL = os.environ.get("MANUAL_REVIEW_LABEL", "manual-review")
 DASHBOARD_TITLE = os.environ.get("DASHBOARD_TITLE") or "🤖 Renovate Dependency Dashboard"
 DASHBOARD_STALE_DAYS = int(os.environ.get("DASHBOARD_STALE_DAYS") or 8)
+# The dashboards GitLab's issue search looks for (title words; DASHBOARD_TITLE picks the exact ones).
+DASHBOARD_SEARCH = urllib.parse.quote("Dependency Dashboard")
 # An automerge PR on GitHub or GitLab still open after this many days, its CI
 # not red: a required check that never reports, a conflict, a branch rule. On
 # Forgejo the run log check reports these (OPEN_AUTOMERGE_DAYS). 0: off.
@@ -157,6 +161,18 @@ WHY = re.compile(r"^[\W_]*(why this waits for you\b.*)", re.IGNORECASE)
 AWAITING = re.compile(r"^## Awaiting Schedule\s*$", re.MULTILINE)
 # The key reason of a stale dashboard; the message says how many days.
 NOT_VISITED = "not visited by Renovate"
+# The key reason of a Repository Problem on a dashboard, followed by the problem.
+DASHBOARD_PROBLEM = "dashboard problem"
+# Dashboard Repository Problems that are expected, so never reported. After
+# updating a file, Renovate re-reads it to check that no version still inside
+# minimumReleaseAge got pulled in; when it can't find a version to compare it
+# skips that extra check and logs this. Terraform provider and lock file
+# branches trigger it on every run, and the update itself goes ahead normally.
+# A waived age gate ("timestamp-optional, proceeding") was listed here until
+# 2026-12-09: undated sources now get a dated lookup, no gate or a manual
+# review, and the shared preset's CI rejects new waivers, so one showing up
+# is a rule to fix.
+HARMLESS_PROBLEMS = ("Could not determine resolved version after updating package file",)
 # The key reasons of an automerge PR that stays open and of a PR that isn't Renovate's.
 NOT_AUTOMERGED = "automerge didn't merge"
 NOT_MERGED = "not merged"
@@ -296,26 +312,61 @@ def red_since(failures):
     return first.isoformat() if first else ""
 
 
-def stale_dashboards(headers):
-    """Dashboards with updates awaiting their schedule and no change in DASHBOARD_STALE_DAYS.
+def dashboard_problems(body):
+    """A Dependency Dashboard's Repository Problems and lookup warnings, the harmless ones left out.
+
+    The problems are the bullets under "## Repository Problems"; Renovate puts
+    a failed lookup in a "> [!WARNING]" block instead, one line per paragraph.
+    """
+    found, section, block = [], False, None
+    for line in (body or "").splitlines():
+        if block is not None:
+            if line.startswith(">"):
+                if text := line[1:].strip():
+                    block.append(text)
+                continue
+            found.append(" ".join(block))
+            block = None
+        if line.startswith("## "):
+            section = line[3:].strip().lower() == "repository problems"
+        elif line.strip() == "> [!WARNING]":
+            block = []
+        elif section and line.startswith(" - "):
+            found.append(line[3:].strip())
+    if block:
+        found.append(" ".join(block))
+    return [problem for problem in found if not any(harmless in problem for harmless in HARMLESS_PROBLEMS)]
+
+
+def problem_entries(forge, repo, url, body):
+    """One entry per problem on a dashboard, keyed by the problem, so one appearing never re-sends the others."""
+    status = "Repository Problem on the Dependency Dashboard"
+    return [
+        entry(forge, repo, problem, url, [f"{DASHBOARD_PROBLEM}: {problem}"], status)
+        for problem in dashboard_problems(body)
+    ]
+
+
+def github_dashboards(headers):
+    """The dashboards' Repository Problems, and the dashboards stale for DASHBOARD_STALE_DAYS.
 
     The Renovate app visits a quiet repository irregularly. On its visit in a
     schedule window it opens the PRs awaiting that window, which changes the
     dashboard; a dashboard that still lists them after a whole window means no
     visit. One with nothing awaiting may rightly stay unchanged for months.
     """
-    if DASHBOARD_STALE_DAYS <= 0:
-        return []
     # Renovate skips archived repositories, so their dashboards never change.
     query = f'is:issue is:open in:title "Renovate Dependency Dashboard" user:{GITHUB_OWNER} archived:false'
-    found = search(query, headers)
     items = []
-    for issue in found:
-        if issue["title"] != DASHBOARD_TITLE or not AWAITING.search(issue["body"] or ""):
+    for issue in search(query, headers):
+        if issue["title"] != DASHBOARD_TITLE:
+            continue
+        repo = issue["repository_url"].split("/repos/", 1)[1]
+        items += problem_entries("GitHub", repo, issue["html_url"], issue["body"])
+        if DASHBOARD_STALE_DAYS <= 0 or not AWAITING.search(issue["body"] or ""):
             continue
         if days_since(issue["updated_at"]) < DASHBOARD_STALE_DAYS:
             continue
-        repo = issue["repository_url"].split("/repos/", 1)[1]
         entry = {"forge": "GitHub", "repo": repo, "title": issue["title"], "url": issue["html_url"]}
         dates = {"created": issue["created_at"], "updated": issue["updated_at"]}
         items.append(entry | dates | {"reasons": [NOT_VISITED], "note": ""})
@@ -383,7 +434,7 @@ def github_others(headers):
 
 def github():
     """Open PRs in GITHUB_OWNER's unarchived repositories, private ones included: the Renovate app's that need
-    you, the others once due, and stale dashboards."""
+    you, the others once due, and the dashboards' problems and staleness."""
     headers = github_headers()
     prs = search(f"is:pr is:open author:app/renovate user:{GITHUB_OWNER} archived:false", headers)
     items = []
@@ -419,23 +470,38 @@ def github():
         )
         url, created = pr["html_url"], pr["created_at"]
         items.append(renovate_pr(found, "GitHub", repo, pr["number"], url, pr["body"], failed, since or created))
-    return items + github_others(headers) + stale_dashboards(headers)
+    return items + github_others(headers) + github_dashboards(headers)
 
 
 def gitlab():
     """Open MRs in GITLAB_NAMESPACE, a group (subgroups included) or a user: those from renovate/ branches that
-    need you, the others once due."""
+    need you, the others once due; and the Repository Problems on its projects' dashboards."""
     api, headers = gitlab_api(), gitlab_headers()
     namespace = urllib.parse.quote(GITLAB_NAMESPACE, safe="")
     try:
         mrs = pages(f"{api}/groups/{namespace}/merge_requests?state=opened", headers)
+        dashboards = pages(f"{api}/groups/{namespace}/issues?state=opened&in=title&search={DASHBOARD_SEARCH}", headers)
     except urllib.error.HTTPError as e:
         if e.code != 404:
             raise
-        # A user namespace has no MR listing of its own: go through its projects.
+        # A user namespace has no MR or issue listing of its own: go through its projects.
         projects = pages(f"{api}/users/{namespace}/projects?archived=false&simple=true", headers)
         mrs = [mr for p in projects for mr in pages(f"{api}/projects/{p['id']}/merge_requests?state=opened", headers)]
-    items = []
+        dashboards = [
+            issue
+            for p in projects
+            for issue in pages(
+                f"{api}/projects/{p['id']}/issues?state=opened&in=title&search={DASHBOARD_SEARCH}", headers
+            )
+        ]
+    items = [
+        problem
+        for issue in dashboards
+        if issue["title"] == DASHBOARD_TITLE
+        for problem in problem_entries(
+            "GitLab", issue["references"]["full"].rsplit("#", 1)[0], issue["web_url"], issue["description"]
+        )
+    ]
     for mr in mrs:
         if mr.get("draft"):
             continue
