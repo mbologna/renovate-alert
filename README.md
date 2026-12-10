@@ -51,6 +51,10 @@ With `NEEDS_YOU` ([docs/needs-you.md](docs/needs-you.md)) and the upkeep checks
 - `GITHUB_TOKEN` or `GITLAB_TOKEN` expires soon.
 - GitHub disabled a scheduled workflow for inactivity.
 - A Renovate config holds versions back (`allowedVersions`), listed every fourth Monday.
+- With `MERGED_AGE` ([docs/age-gates.md](docs/age-gates.md)), a Renovate PR merged before its update
+  was as old as the age policy asks (patch 7 days, minor 14, major 30, digests 2 or 7).
+- With `AGE_EXCEPTIONS`, a Renovate config rule that shortens or waives the age gate, listed when new
+  and every fourth Monday.
 
 With `OPEN_ISSUES` ([docs/open-issues.md](docs/open-issues.md)), a weekly reminder of every open
 issue on the same forges, Renovate's dashboards left out.
@@ -169,10 +173,21 @@ Every variable the code reads:
 | `TOKEN_EXPIRY` | `off` | `on`: list `GITHUB_TOKEN` and `GITLAB_TOKEN` close to expiry |
 | `TOKEN_EXPIRY_DAYS` | `30` | Days before expiry that list a token |
 | `DISABLED_WORKFLOWS` | `off` | `on`: list GitHub workflows disabled for inactivity |
-| `VERSION_HOLDS` | `off` | `on`: list the config's version holds every fourth Monday |
+| `VERSION_HOLDS` | `off` | `on`: list the version holds of every Renovate config (or of `HOLDS_REPO`) every fourth Monday |
 | `HOLDS_FORGE` | `forgejo` | Forge of `HOLDS_REPO`: `forgejo`, `github` or `gitlab` |
-| `HOLDS_REPO` | | `owner/repo` holding the Renovate config; required with `VERSION_HOLDS` |
+| `HOLDS_REPO` | | `owner/repo`: read the holds of this config alone instead of every repository's |
 | `HOLDS_FILE` | `renovate.json` | Path of the config (JSON) in `HOLDS_REPO` |
+| **Release ages** ([docs/age-gates.md](docs/age-gates.md)) | | |
+| `MERGED_AGE` | `off` | `on`: list Renovate PRs merged before the age policy |
+| `MERGED_AGE_LOOKBACK_DAYS` | `3` | Days of merged PRs read each run |
+| `AGE_EXCEPTIONS` | `off` | `on`: list the config rules that shorten or waive the age gate |
+| `AGE_PATCH_DAYS`, `AGE_MINOR_DAYS`, `AGE_MAJOR_DAYS` | `7`, `14`, `30` | The age policy per update type |
+| `AGE_DIGEST_DAYS` | `2` | The policy for a digest of `AGE_DIGEST_DATASOURCES` |
+| `AGE_DIGEST_DATASOURCES` | `docker` | Datasources whose digests (image rebuilds) the digest policy covers, comma-separated |
+| `AGE_ACTIONS_DIGEST_DAYS` | `7` | The policy for a GitHub Action's digest |
+| `OWN_PATTERN` | | Text in a name, package or source URL that marks your own builds, which the policy lets through |
+| `OWN_DATASOURCES` | | Datasources only your own builds use, comma-separated |
+| `CONFIG_PRESETS` | | Shared presets read with the repositories' configs: `owner/repo:path` on GitHub, comma-separated |
 | **One report** | | |
 | `REPORT` | `off` | `on`: send one report instead of the digest and the needs-you message |
 | `GATUS_URLS` | | `name=url` pairs, comma-separated: the Gatus instances to read |
