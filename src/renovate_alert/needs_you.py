@@ -49,7 +49,7 @@ MERGED_AGE_LOOKBACK_DAYS before their update was that old (MERGED_AGE), read
 row by row from the PR's update table, and the config rules that shorten or
 waive the gate (AGE_EXCEPTIONS), listed when one is new and every fourth
 Monday; a merged update such a rule allows isn't listed. Both leave out your
-own builds (OWN_PATTERN, OWN_DATASOURCES).
+own builds (OWN_NAMES, OWN_DATASOURCES).
 """
 
 import base64
@@ -168,8 +168,15 @@ AGE_DIGEST_DATASOURCES = {
 # nothing as long as the next one comes within this many days.
 MERGED_AGE_LOOKBACK_DAYS = int(os.environ.get("MERGED_AGE_LOOKBACK_DAYS") or 3)
 # Your own builds, which the policy lets through at once: a dependency whose
-# name, package or source URL contains OWN_PATTERN (mbologna/), and a rule
-# that only matches such names or only OWN_DATASOURCES. Empty: none.
+# name or package name matches one of OWN_NAMES, and a rule that only matches
+# such names or only OWN_DATASOURCES. OWN_NAMES are Renovate match patterns,
+# comma-separated: globs anchored to the owner position (mbologna/**,
+# ghcr.io/mbologna/**), exact names, /regex/. Anchor them: mbologna anywhere in
+# a name (another account's ghcr.io/x/mbologna/y) is not yours. A source URL
+# never counts, since the package's own metadata sets it. OWN_PATTERN, text
+# anywhere in a name, package or source URL, is the older and looser form.
+# Empty: none.
+OWN_NAMES = [p.strip() for p in os.environ.get("OWN_NAMES", "").split(",") if p.strip()]
 OWN_PATTERN = os.environ.get("OWN_PATTERN", "")
 OWN_DATASOURCES = {d.strip() for d in os.environ.get("OWN_DATASOURCES", "").split(",") if d.strip()}
 # Shared presets read with the repositories' own configs, as owner/repo:path on
@@ -1164,17 +1171,23 @@ def rule_matches(rule, update):
     return True
 
 
-def own(*names):
-    """Whether any of the names is one of your own builds (OWN_PATTERN)."""
-    return bool(OWN_PATTERN) and any(OWN_PATTERN in (name or "") for name in names)
+def own(*names, urls=()):
+    """Whether any of the names is one of your own builds: it matches an OWN_NAMES pattern, or it (or one of
+    the urls, which OWN_NAMES never trusts) contains OWN_PATTERN."""
+    if any(name and any(pattern_matches(p, name) for p in OWN_NAMES) for name in names):
+        return True
+    return bool(OWN_PATTERN) and any(OWN_PATTERN in (name or "") for name in (*names, *urls))
 
 
 def own_rule(rule):
-    """A rule for your own builds only: one name matcher whose positive patterns all have OWN_PATTERN (Renovate
-    ANDs the matchers, so that one limits the whole rule), or every datasource is one of OWN_DATASOURCES."""
+    """A rule for your own builds only: one name matcher whose positive patterns are all own names (Renovate
+    ANDs the matchers, so that one limits the whole rule), or every datasource is one of OWN_DATASOURCES. A
+    pattern is own if OWN_NAMES matches its text (mbologna/** matches mbologna/**, a loose **/mbologna/** doesn't).
+    Source URL matchers count through OWN_PATTERN only."""
     for matcher in MATCHERS:
         names = [p for p in as_list(rule.get(matcher)) if not p.startswith("!")]
-        if names and all(own(name) for name in names):
+        source = matcher.startswith("matchSourceUrl")
+        if names and all(own(urls=(name,)) if source else own(name) for name in names):
             return True
     datasources = [d for d in as_list(rule.get("matchDatasources")) if not d.startswith("!")]
     return bool(datasources and OWN_DATASOURCES) and set(datasources) <= OWN_DATASOURCES
@@ -1307,7 +1320,9 @@ def row_finding(forge, repo, url, row, merged, rules):
     """
     update = row_update(row)
     kind = update["updateType"]
-    if kind in STRUCTURAL_UPDATES or own(update["depName"], update["packageName"], update["source"], update["package"]):
+    if kind in STRUCTURAL_UPDATES or own(
+        update["depName"], update["packageName"], urls=(update["source"], update["package"])
+    ):
         return None
     policy = policy_days(kind, update["manager"] or "", update["datasource"] if update["marked"] else None)
     if policy is None:

@@ -245,8 +245,8 @@ env:
     value: "on"
   - name: CONFIG_PRESETS
     value: owner/.github:renovate-config.json
-  - name: OWN_PATTERN
-    value: owner/
+  - name: OWN_NAMES
+    value: owner/**,ghcr.io/owner/**
   - name: GITHUB_TOKEN
     valueFrom:
       secretKeyRef: {name: renovate-alert, key: GITHUB_TOKEN}
