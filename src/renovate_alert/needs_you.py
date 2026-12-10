@@ -163,6 +163,9 @@ AWAITING = re.compile(r"^## Awaiting Schedule\s*$", re.MULTILINE)
 NOT_VISITED = "not visited by Renovate"
 # The key reason of a Repository Problem on a dashboard, followed by the problem.
 DASHBOARD_PROBLEM = "dashboard problem"
+# The first line of a dashboard's warning block (a failed lookup): GitHub and
+# Forgejo render the alert syntax, GitLab gets an emoji and bold instead.
+WARNING_BLOCK = re.compile(r"^>\s*(\[!WARNING\]|⚠️?\s*\*\*Warning\*\*)\s*$")
 # Dashboard Repository Problems that are expected, so never reported. After
 # updating a file, Renovate re-reads it to check that no version still inside
 # minimumReleaseAge got pulled in; when it can't find a version to compare it
@@ -316,7 +319,8 @@ def dashboard_problems(body):
     """A Dependency Dashboard's Repository Problems and lookup warnings, the harmless ones left out.
 
     The problems are the bullets under "## Repository Problems"; Renovate puts
-    a failed lookup in a "> [!WARNING]" block instead, one line per paragraph.
+    a failed lookup in a warning block instead, one line per paragraph, which
+    starts "> [!WARNING]" on GitHub and Forgejo and "> ⚠️ **Warning**" on GitLab.
     """
     found, section, block = [], False, None
     for line in (body or "").splitlines():
@@ -329,7 +333,7 @@ def dashboard_problems(body):
             block = None
         if line.startswith("## "):
             section = line[3:].strip().lower() == "repository problems"
-        elif line.strip() == "> [!WARNING]":
+        elif WARNING_BLOCK.match(line):
             block = []
         elif section and line.startswith(" - "):
             found.append(line[3:].strip())

@@ -166,8 +166,8 @@ or 504, a network error or a timeout, waiting 10 then 20 seconds, with a
 the digest goes out; the logs stay unread, so the next run reports them.
 
 Each ` - ` line under the dashboard's `## Repository Problems` heading is a
-problem of its own, and so is each `> [!WARNING]` block (a failed dependency
-lookup), its lines joined. One expected line is skipped: `Could not determine
+problem of its own, and so is each warning block (a failed dependency lookup:
+`> [!WARNING]`, or `> ⚠️ **Warning**` on GitLab), its lines joined. One expected line is skipped: `Could not determine
 resolved version after updating package file` (Terraform provider and lock file
 branches log it every run, and the update goes ahead). `timestamp-optional,
 proceeding` was skipped too until 2026-12-09; a waived age gate is now a rule to

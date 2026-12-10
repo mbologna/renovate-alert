@@ -1705,6 +1705,17 @@ def test_dashboard_problems_reads_bullets_and_lookup_warnings():
     tail = "## Repository Problems\n\n - WARN: timestamp-optional, proceeding\n\n> [!WARNING]\n> Last words"
     assert ny.dashboard_problems(tail) == ["WARN: timestamp-optional, proceeding", "Last words"]
     assert ny.dashboard_problems(None) == []
+    # GitLab's form of the warning block (restic-backup, 2026-12-10).
+    gitlab = (
+        "---\n\n> ⚠️ **Warning**\n> \n> Renovate failed to look up the following dependencies: "
+        "`Could not determine new digest for update (custom.mcr-tags package powershell)`.\n> \n"
+        "> Files affected: `.gitlab-ci.yml`\n\n---\n"
+    )
+    assert ny.dashboard_problems(gitlab) == [
+        "Renovate failed to look up the following dependencies: "
+        "`Could not determine new digest for update (custom.mcr-tags package powershell)`. "
+        "Files affected: `.gitlab-ci.yml`"
+    ]
     assert ny.dashboard_problems("## Awaiting Schedule\n\n - [ ] something") == []
 
 
