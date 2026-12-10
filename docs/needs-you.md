@@ -239,8 +239,14 @@ env:
     value: "on"
   - name: VERSION_HOLDS
     value: "on"
-  - name: HOLDS_REPO
-    value: owner/infra
+  - name: MERGED_AGE
+    value: "on"
+  - name: AGE_EXCEPTIONS
+    value: "on"
+  - name: CONFIG_PRESETS
+    value: owner/.github:renovate-config.json
+  - name: OWN_PATTERN
+    value: owner/
   - name: GITHUB_TOKEN
     valueFrom:
       secretKeyRef: {name: renovate-alert, key: GITHUB_TOKEN}

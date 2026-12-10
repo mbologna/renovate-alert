@@ -93,11 +93,13 @@ Actions permission covers. It needs `GITHUB_TOKEN` and `GITHUB_OWNER`.
 ## Version holds
 
 `VERSION_HOLDS=on` lists every `packageRules` entry with `allowedVersions` in
-`HOLDS_FILE` (default `renovate.json`, parsed as plain JSON, so JSON5 fails to
-read) of `HOLDS_REPO`, read from the default branch through the contents API
-of `HOLDS_FORGE`: `forgejo` (default, at `FORGEJO_URL`), `github` or `gitlab`
-(at `GITLAB_URL`). It needs
-`HOLDS_REPO` and that forge's token.
+every Renovate config: `CONFIG_PRESETS` and each repository's own, read as
+described in [age-gates.md](age-gates.md#exceptions-age_exceptions) (from the
+default branch, plain JSON only; a config that can't be read is skipped here
+and listed by `AGE_EXCEPTIONS`). With `HOLDS_REPO` set, it reads only
+`HOLDS_FILE` (default `renovate.json`) of `HOLDS_REPO`, through the contents
+API of `HOLDS_FORGE`: `forgejo` (default, at `FORGEJO_URL`), `github` or
+`gitlab` (at `GITLAB_URL`), which then needs that forge's token.
 
 Each hold is listed with what it matches (the first of `matchPackageNames`,
 `matchDepNames`, `matchPackagePatterns`, `matchPackagePrefixes`,

@@ -1191,11 +1191,14 @@ def test_version_holds_unreadable_keep_the_last_read(holds, monkeypatch):
         ("GITLAB_USAGE", ["GITLAB_TOKEN"], "GITLAB_USAGE needs GITLAB_TOKEN"),
         ("TOKEN_EXPIRY", ["GITHUB_TOKEN", "GITLAB_TOKEN"], "TOKEN_EXPIRY needs GITHUB_TOKEN or GITLAB_TOKEN"),
         ("DISABLED_WORKFLOWS", ["GITHUB_TOKEN"], "DISABLED_WORKFLOWS needs GITHUB_TOKEN"),
-        ("VERSION_HOLDS", [], "VERSION_HOLDS needs HOLDS_REPO and FORGEJO_TOKEN"),
+        ("VERSION_HOLDS", ["FORGEJO_TOKEN"], "HOLDS_REPO needs FORGEJO_TOKEN"),
+        ("AGE_EXCEPTIONS", ["GITHUB_TOKEN"], "CONFIG_PRESETS are read from GitHub"),
     ],
 )
 def test_checks_missing_what_they_need_exit(forges, monkeypatch, switch, unset, message):
     monkeypatch.setattr(ny, switch, True)
+    monkeypatch.setattr(ny, "HOLDS_REPO", "owner/infra")
+    monkeypatch.setattr(ny, "CONFIG_PRESETS", [("owner/.github", "renovate-config.json")])
     for var in unset:
         monkeypatch.setattr(ny, var, "")
     with pytest.raises(SystemExit, match=message):

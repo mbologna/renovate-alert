@@ -41,8 +41,15 @@ message with the same rules: GitLab CI minutes and project storage near the
 quota (GITLAB_USAGE), GitHub Actions minutes of the private repositories near
 the included minutes (GITHUB_USAGE), forge tokens close to expiry (TOKEN_EXPIRY), GitHub
 workflows disabled for inactivity (DISABLED_WORKFLOWS), and every fourth
-Monday the version holds (packageRules with allowedVersions) of a Renovate
-config, so none is forgotten (VERSION_HOLDS).
+Monday the version holds (packageRules with allowedVersions) of every Renovate
+config, or of HOLDS_REPO's alone, so none is forgotten (VERSION_HOLDS).
+Two more watch the age policy (patch 7 days, minor 14, major 30, an image
+digest 2, a GitHub Action digest 7): the Renovate PRs merged in the last
+MERGED_AGE_LOOKBACK_DAYS before their update was that old (MERGED_AGE), read
+row by row from the PR's update table, and the config rules that shorten or
+waive the gate (AGE_EXCEPTIONS), listed when one is new and every fourth
+Monday; a merged update such a rule allows isn't listed. Both leave out your
+own builds (OWN_PATTERN, OWN_DATASOURCES).
 """
 
 import base64
@@ -138,6 +145,44 @@ HOLDS_FORGE = os.environ.get("HOLDS_FORGE", "forgejo").lower()
 HOLDS_REPO = os.environ.get("HOLDS_REPO", "")
 HOLDS_FILE = os.environ.get("HOLDS_FILE") or "renovate.json"
 HOLDS_EVERY_DAYS = 28
+# Release ages against the age policy, in days per update type (a GitHub
+# Actions digest waits as long as a patch). MERGED_AGE: a Renovate PR merged
+# before its update was that old. AGE_EXCEPTIONS: a Renovate config rule whose
+# minimumReleaseAge is shorter than the policy, or that waives the gate.
+MERGED_AGE = switch("MERGED_AGE")
+AGE_EXCEPTIONS = switch("AGE_EXCEPTIONS")
+AGE_POLICY_DAYS = {
+    "patch": float(os.environ.get("AGE_PATCH_DAYS") or 7),
+    "minor": float(os.environ.get("AGE_MINOR_DAYS") or 14),
+    "major": float(os.environ.get("AGE_MAJOR_DAYS") or 30),
+    "digest": float(os.environ.get("AGE_DIGEST_DAYS") or 2),
+}
+AGE_ACTIONS_DIGEST_DAYS = float(os.environ.get("AGE_ACTIONS_DIGEST_DAYS") or 7)
+# The datasources whose digests (image rebuilds) the digest policy covers;
+# other digests (a git branch's commit) have no policy of their own.
+AGE_DIGEST_DATASOURCES = {
+    d.strip() for d in (os.environ.get("AGE_DIGEST_DATASOURCES") or "docker").split(",") if d.strip()
+}
+# How far back the merged PRs are read. Each finding is sent once (its key is
+# kept while it is in the window), so a run that fails or is skipped loses
+# nothing as long as the next one comes within this many days.
+MERGED_AGE_LOOKBACK_DAYS = int(os.environ.get("MERGED_AGE_LOOKBACK_DAYS") or 3)
+# Your own builds, which the policy lets through at once: a dependency whose
+# name, package or source URL contains OWN_PATTERN (mbologna/), and a rule
+# that only matches such names or only OWN_DATASOURCES. Empty: none.
+OWN_PATTERN = os.environ.get("OWN_PATTERN", "")
+OWN_DATASOURCES = {d.strip() for d in os.environ.get("OWN_DATASOURCES", "").split(",") if d.strip()}
+# Shared presets read with the repositories' own configs, as owner/repo:path on
+# GitHub (mbologna/.github:renovate-config.json).
+CONFIG_PRESETS = [
+    tuple(item.strip().split(":", 1)) for item in os.environ.get("CONFIG_PRESETS", "").split(",") if ":" in item
+]
+# Where a repository keeps its Renovate config, in the order Renovate looks.
+# JSON5 files (renovate.json5) can't be read without a JSON5 parser: such a
+# config is reported as unread.
+CONFIG_FILES = ("renovate.json", ".github/renovate.json", ".gitlab/renovate.json", ".renovaterc.json")
+# Update types the age policy doesn't apply to: they bring no new release.
+STRUCTURAL_UPDATES = {"pin", "pinDigest", "lockFileMaintenance", "rollback", "replacement", "bump"}
 FORGE_NAMES = {"github": "GitHub", "gitlab": "GitLab", "forgejo": "Forgejo"}
 STATE = os.path.join(
     os.environ.get("STATE_DIR") or os.environ.get("LOG_DIR", "/logs"),
@@ -191,7 +236,16 @@ NOT_AUTOMERGED = "automerge didn't merge"
 NOT_MERGED = "not merged"
 # The reasons that wait for you without being a problem (NEEDS_YOU_INFO_URL).
 MANUAL_REVIEW = "manual review"
-INFO_REASONS = {MANUAL_REVIEW, NOT_MERGED}
+# The key reason of a merged PR that didn't wait out the policy (the update
+# follows), and of one whose PR text predates the release-age marker, so its
+# exceptions couldn't be checked (a note, not a problem).
+MERGED_YOUNG = "merged before the age policy"
+AGE_UNCHECKED = "release age unchecked"
+INFO_REASONS = {MANUAL_REVIEW, NOT_MERGED, AGE_UNCHECKED}
+# The key reason of a rule that shortens or waives the age gate; the rule follows.
+AGE_EXCEPTION = "age gate exception"
+# The reader name of the age gate exceptions: listed when one is new, and every fourth Monday.
+EXCEPTIONS = "Age gate exceptions"
 # The reader name of the version holds, which are listed every fourth Monday only.
 HOLDS = "Version holds"
 # Renovate's rebase checkbox in a PR body, as it writes it and once ticked.
@@ -882,21 +936,469 @@ MATCHERS = (
 )
 
 
-def version_holds():
-    """Every packageRules entry with allowedVersions in HOLDS_FILE (JSON, not JSON5), with its description."""
-    text, url = config_file()
+def as_list(value):
+    """A config field that takes a string or a list, as a list."""
+    if value is None:
+        return []
+    return [value] if isinstance(value, str) else list(value)
+
+
+def holds_in(config, forge, group, url):
+    """Every packageRules entry with allowedVersions in a Renovate config, with its description."""
     items = []
-    for n, rule in enumerate(json.loads(text).get("packageRules", [])):
+    for n, rule in enumerate(config.get("packageRules", [])):
         if "allowedVersions" not in rule:
             continue
         names = next((rule[m] for m in MATCHERS if rule.get(m)), [f"packageRules[{n}]"])
-        names = [names] if isinstance(names, str) else names
-        description = rule.get("description") or ""
-        description = " ".join(description) if isinstance(description, list) else description
-        title = f"{', '.join(names)}: allowedVersions {rule['allowedVersions']}"
+        title = f"{', '.join(as_list(names))}: allowedVersions {rule['allowedVersions']}"
         status = "version hold: still needed?"
-        forge = FORGE_NAMES[HOLDS_FORGE]
-        items.append(entry(forge, f"{HOLDS_REPO} {HOLDS_FILE}", title, url, ["hold"], status, description))
+        items.append(entry(forge, group, title, url, ["hold"], status, description(rule)))
+    return items
+
+
+def description(rule):
+    text = rule.get("description") or ""
+    return " ".join(text) if isinstance(text, list) else text
+
+
+def version_holds():
+    """The version holds of every Renovate config (renovate_configs), or of HOLDS_FILE in HOLDS_REPO alone when
+    that is set. A config that can't be read is skipped here; AGE_EXCEPTIONS lists it."""
+    if HOLDS_REPO:
+        text, url = config_file()
+        return holds_in(json.loads(text), FORGE_NAMES[HOLDS_FORGE], f"{HOLDS_REPO} {HOLDS_FILE}", url)
+    items = []
+    for found in renovate_configs():
+        if found["config"] is not None:
+            items += holds_in(found["config"], found["forge"], f"{found['repo']} {found['path']}", found["url"])
+    return items
+
+
+def gitlab_listing(query):
+    """GITLAB_NAMESPACE's issues or MRs (query: "issues?..." or "merge_requests?..."): the group's listing, or
+    project by project in a user namespace, which has none."""
+    api, headers = gitlab_api(), gitlab_headers()
+    namespace = urllib.parse.quote(GITLAB_NAMESPACE, safe="")
+    try:
+        return pages(f"{api}/groups/{namespace}/{query}", headers)
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+    projects = pages(f"{api}/users/{namespace}/projects?archived=false&simple=true", headers)
+    return [found for p in projects for found in pages(f"{api}/projects/{p['id']}/{query}", headers)]
+
+
+def read_file(forge, repo, path):
+    """path in repo on forge (GitHub, GitLab, Forgejo) as (text, web URL); None if it isn't there."""
+    try:
+        if forge == "GitHub":
+            found = fetch(f"{GITHUB_API}/repos/{repo}/contents/{urllib.parse.quote(path)}", github_headers())
+            url = found["html_url"]
+        elif forge == "GitLab":
+            project, file = urllib.parse.quote(repo, safe=""), urllib.parse.quote(path, safe="")
+            found = fetch(f"{gitlab_api()}/projects/{project}/repository/files/{file}?ref=HEAD", gitlab_headers())
+            url = f"{gitlab_web()}/{repo}/-/blob/HEAD/{path}"
+        else:
+            headers = {"Authorization": f"token {FORGEJO_TOKEN}"}
+            found = fetch(f"{forgejo_api()}/repos/{repo}/contents/{urllib.parse.quote(path)}", headers, FORGEJO_TIMEOUT)
+            url = found["html_url"]
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise
+    return base64.b64decode(found["content"]).decode(), url
+
+
+def repo_url(forge, repo):
+    base = {"GitHub": "https://github.com", "GitLab": gitlab_web(), "Forgejo": FORGEJO_URL.rstrip("/")}[forge]
+    return f"{base}/{repo}"
+
+
+def config_repos():
+    """(forge, repository, paths to try) for CONFIG_PRESETS, then every repository with a Dependency Dashboard on
+    the forges configured (GitHub, GitLab), then FORGEJO_REPOS."""
+    found = [("GitHub", repo, (path,)) for repo, path in CONFIG_PRESETS]
+    if GITHUB_TOKEN and GITHUB_OWNER:
+        query = f'is:issue is:open in:title "Renovate Dependency Dashboard" user:{GITHUB_OWNER} archived:false'
+        dashboards = search(query, github_headers())
+        repos = {i["repository_url"].split("/repos/", 1)[1] for i in dashboards if i["title"] == DASHBOARD_TITLE}
+        found += [("GitHub", repo, CONFIG_FILES) for repo in sorted(repos)]
+    if GITLAB_TOKEN and GITLAB_NAMESPACE:
+        dashboards = gitlab_listing(f"issues?state=opened&in=title&search={DASHBOARD_SEARCH}")
+        repos = {i["references"]["full"].rsplit("#", 1)[0] for i in dashboards if i["title"] == DASHBOARD_TITLE}
+        found += [("GitLab", repo, CONFIG_FILES) for repo in sorted(repos)]
+    if FORGEJO_TOKEN:
+        found += [("Forgejo", repo, CONFIG_FILES) for repo in FORGEJO_REPOS]
+    return found
+
+
+# The configs read in this run, which the holds, the exceptions and the merged PRs share.
+CONFIG_CACHE: dict = {}
+
+
+def renovate_configs():
+    """Every Renovate config of config_repos(), read once a run, as dicts: forge, repo, path, url, config (None
+    when it can't be read) and problem (why not)."""
+    if "configs" in CONFIG_CACHE:
+        return CONFIG_CACHE["configs"]
+    out = []
+    for forge, repo, paths in config_repos():
+        for path in paths:
+            read = read_file(forge, repo, path)
+            if read is None:
+                continue
+            text, url = read
+            try:
+                config = json.loads(text)
+            except ValueError:
+                config = None
+            ok = isinstance(config, dict)
+            problem = "" if ok else f"{path} isn't plain JSON (JSON5?), so its rules weren't read"
+            found = {"forge": forge, "repo": repo, "path": path, "url": url}
+            out.append(found | {"config": config if ok else None, "problem": problem})
+            break
+        else:
+            problem = f"no Renovate config found at {', '.join(paths)} (JSON5 or package.json isn't read)"
+            found = {"forge": forge, "repo": repo, "path": "", "url": repo_url(forge, repo)}
+            out.append(found | {"config": None, "problem": problem})
+    CONFIG_CACHE["configs"] = out
+    return out
+
+
+GATE_UNITS = {
+    **dict.fromkeys(("m", "min", "mins", "minute", "minutes"), 1 / 1440),
+    **dict.fromkeys(("h", "hr", "hrs", "hour", "hours"), 1 / 24),
+    **dict.fromkeys(("d", "day", "days"), 1),
+    **dict.fromkeys(("w", "week", "weeks"), 7),
+    **dict.fromkeys(("mo", "month", "months"), 30),
+    **dict.fromkeys(("y", "year", "years"), 365),
+}
+
+
+def gate_days(value):
+    """A minimumReleaseAge ("3 days", "1 minute", "2 weeks") in days; None if unset or not understood."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([a-zA-Z]+)\s*", value) if isinstance(value, str) else None
+    if not m or m[2].lower() not in GATE_UNITS:
+        return None
+    return float(m[1]) * GATE_UNITS[m[2].lower()]
+
+
+def days_text(days):
+    days = int(days) if days == int(days) else days
+    return f"{days} day{'' if days == 1 else 's'}"
+
+
+def policy_days(update_type, manager="", datasource=None):
+    """The age policy of an update, None if it has none. A digest's depends on its manager (GitHub Actions)
+    and datasource (AGE_DIGEST_DATASOURCES); with the datasource unknown (None), the image one."""
+    if update_type != "digest":
+        return AGE_POLICY_DAYS.get(update_type)
+    if manager == "github-actions":
+        return AGE_ACTIONS_DIGEST_DAYS
+    if datasource is None or datasource in AGE_DIGEST_DATASOURCES:
+        return AGE_POLICY_DAYS["digest"]
+    return None
+
+
+def glob_regex(pattern):
+    """A Renovate (minimatch) glob as a regex: * stays within a path segment, ** crosses them, and **/ or a
+    trailing /** may match no segment at all."""
+    out, i = [], 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("/**", i) and i + 3 == len(pattern):
+            out.append("(?:/.*)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out), re.DOTALL)
+
+
+def pattern_matches(pattern, value):
+    """A Renovate match pattern: /regex/flags (searched), or else a glob or exact name (the whole value)."""
+    if m := re.fullmatch(r"/(.+)/([a-z]*)", pattern, re.DOTALL):
+        return re.search(m[1], value, re.IGNORECASE if "i" in m[2] else 0) is not None
+    return glob_regex(pattern).fullmatch(value) is not None
+
+
+def list_matches(patterns, value):
+    """Renovate's list matching: no ! pattern may match, and one positive must (if there is any)."""
+    patterns = as_list(patterns)
+    if any(pattern_matches(p[1:], value) for p in patterns if p.startswith("!")):
+        return False
+    positives = [p for p in patterns if not p.startswith("!")]
+    return not positives or any(pattern_matches(p, value) for p in positives)
+
+
+# The rule matchers a merged PR's table can be checked against, with the update fields each reads.
+RULE_FIELDS = (
+    ("matchDepNames", ("depName",)),
+    ("matchPackageNames", ("packageName", "depName")),
+    ("matchDatasources", ("datasource",)),
+    ("matchManagers", ("manager",)),
+    ("matchUpdateTypes", ("updateType",)),
+)
+
+
+def rule_matches(rule, update):
+    """Whether a packageRules entry applies to an update by its name, datasource, manager and update type
+    matchers. The others (files, current value, JSONata...) are ignored, so a rule with only those matches."""
+    for field, names in RULE_FIELDS:
+        if field not in rule:
+            continue
+        values = [update[name] for name in names if update.get(name)]
+        if not any(list_matches(rule[field], value) for value in values):
+            return False
+    return True
+
+
+def own(*names):
+    """Whether any of the names is one of your own builds (OWN_PATTERN)."""
+    return bool(OWN_PATTERN) and any(OWN_PATTERN in (name or "") for name in names)
+
+
+def own_rule(rule):
+    """A rule for your own builds only: every positive name matcher has OWN_PATTERN, or every datasource is one
+    of OWN_DATASOURCES."""
+    names = [p for m in MATCHERS for p in as_list(rule.get(m)) if not p.startswith("!")]
+    if names and all(own(name) for name in names):
+        return True
+    datasources = [d for d in as_list(rule.get("matchDatasources")) if not d.startswith("!")]
+    return bool(datasources and OWN_DATASOURCES) and set(datasources) <= OWN_DATASOURCES
+
+
+def rule_findings(rule):
+    """What a rule does to the age policy: (the (type, policy) pairs its minimumReleaseAge is shorter for,
+    whether it waives the gate for undated releases).
+
+    Digests count only in a rule that names what it applies to (packages,
+    datasources or managers): a rule for every digest is a base that later
+    rules refine per datasource, and digests outside the policy's datasources
+    have no policy. They may be waived: a rebuild often has no date.
+    """
+    covered = as_list(rule.get("matchUpdateTypes")) or list(AGE_POLICY_DAYS)
+    targeted = any(rule.get(m) for m in MATCHERS + ("matchDatasources", "matchManagers"))
+    covered = [t for t in AGE_POLICY_DAYS if t in covered and (t != "digest" or targeted)]
+    managers = [m for m in as_list(rule.get("matchManagers")) if not m.startswith("!")]
+    actions = bool(managers) and set(managers) == {"github-actions"}
+    datasources = {d for d in as_list(rule.get("matchDatasources")) if not d.startswith("!")}
+    if datasources and not actions and not datasources & AGE_DIGEST_DATASOURCES:
+        covered = [t for t in covered if t != "digest"]
+    gate = gate_days(rule.get("minimumReleaseAge"))
+    short = []
+    if gate is not None:
+        for kind in covered:
+            policy = policy_days(kind, "github-actions" if actions else "")
+            if gate < policy:
+                short.append((kind, policy))
+    waived = rule.get("minimumReleaseAgeBehaviour") == "timestamp-optional" and any(t != "digest" for t in covered)
+    return short, waived
+
+
+def exception_rules(config):
+    """The packageRules entries (and the top level, as a rule without matchers) that shorten or waive the age
+    gate: (index or None, rule, short, waived). Disabled rules and your own builds' rules are left out."""
+    top = {key: config[key] for key in ("minimumReleaseAge", "minimumReleaseAgeBehaviour") if key in config}
+    found = []
+    for n, rule in ([(None, top)] if top else []) + list(enumerate(config.get("packageRules", []))):
+        if rule.get("enabled") is False or own_rule(rule):
+            continue
+        short, waived = rule_findings(rule)
+        if short or waived:
+            found.append((n, rule, short, waived))
+    return found
+
+
+def rule_name(n, rule):
+    if n is None:
+        return "all packages (top level)"
+    names = next((rule[m] for m in MATCHERS + ("matchDatasources", "matchManagers") if rule.get(m)), None)
+    return ", ".join(as_list(names)) if names else f"packageRules[{n}]"
+
+
+def age_exceptions():
+    """Every rule of every Renovate config (renovate_configs) that shortens or waives the age gate, and every
+    config that couldn't be read."""
+    items = []
+    for found in renovate_configs():
+        forge, url = found["forge"], found["url"]
+        group = f"{found['repo']} {found['path']}".strip()
+        if found["config"] is None:
+            reason = f"{AGE_EXCEPTION}: unread {group}"
+            items.append(entry(forge, group, "Renovate config not read", url, [reason], found["problem"]))
+            continue
+        for n, rule, short, waived in exception_rules(found["config"]):
+            name = rule_name(n, rule)
+            if short:
+                policy = ", ".join(f"{days_text(days)} for {kind}" for kind, days in short)
+                title = f"{name}: minimumReleaseAge {rule['minimumReleaseAge']} (policy {policy})"
+                status = "age gate below policy"
+                items.append(entry(forge, group, title, url, [f"{AGE_EXCEPTION}: {title}"], status, description(rule)))
+            if waived:
+                title = f"{name}: minimumReleaseAgeBehaviour timestamp-optional"
+                status = "age gate waived for releases without a date"
+                items.append(entry(forge, group, title, url, [f"{AGE_EXCEPTION}: {title}"], status, description(rule)))
+    return items
+
+
+# The hidden marker the shared preset puts in each PR table row's Released cell.
+MARKER = re.compile(r"<!--\s*ra\s+(?P<fields>.*?)\s*-->")
+
+
+def table_rows(body):
+    """A Renovate PR's update table (the one with Update and Released columns) as dicts by column name."""
+    rows, header = [], None
+    for line in (body or "").splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            if header:
+                break
+            continue
+        cells = [cell.strip() for cell in re.split(r"(?<!\\)\|", line.strip("|"))]
+        if header is None:
+            if "Update" in cells and "Released" in cells:
+                header = cells
+        elif not set(line) <= set("|-: "):
+            rows.append(dict(zip(header, cells, strict=False)))
+    return rows
+
+
+def row_update(row):
+    """A table row as an update: depName, packageName, datasource, manager, source, updateType, released (a
+    date or None) and marked (whether the row carries the marker)."""
+    released = row.get("Released", "")
+    marker = MARKER.search(released)
+    fields = dict(f.split("=", 1) for f in marker["fields"].split() if "=" in f) if marker else {}
+    package = row.get("Package", "")
+    linked = re.match(r"\[([^\]]+)\]", package)
+    name = linked[1] if linked else re.sub(r"\s*\(.*$", "", package).strip("` ")
+    date = re.search(r"\d{4}-\d{2}-\d{2}", MARKER.sub("", released))
+    update = {"depName": name, "updateType": row.get("Update", "").strip(), "marked": bool(marker)}
+    update |= {
+        key: fields.get(field) or None
+        for key, field in (
+            ("packageName", "package"),
+            ("datasource", "datasource"),
+            ("manager", "manager"),
+            ("source", "source"),
+        )
+    }
+    return update | {"released": dt.date.fromisoformat(date[0]) if date else None, "package": package}
+
+
+def row_finding(forge, repo, url, row, merged, rules):
+    """The finding for one row of a merged PR's table, None if the update kept the policy.
+
+    merged: the merge date. rules: a function returning the exception rules
+    (rule, gate in days or None, waived) that may excuse it, read only when needed.
+    """
+    update = row_update(row)
+    kind = update["updateType"]
+    if kind in STRUCTURAL_UPDATES or own(update["depName"], update["packageName"], update["source"], update["package"]):
+        return None
+    policy = policy_days(kind, update["manager"] or "", update["datasource"] if update["marked"] else None)
+    if policy is None:
+        return None
+    released = update["released"]
+    if released is None:
+        if kind == "digest":  # a rebuild often has no date, and the policy lets its gate be waived
+            return None
+        age, status = None, f"merged with no release date; policy {days_text(policy)} ({kind})"
+    else:
+        age = (merged - released).days  # whole days: never more than the real age's
+        if age >= policy:
+            return None
+        status = f"merged {days_text(age)} after its release; policy {days_text(policy)} ({kind})"
+    title = f"{update['depName']} {row.get('Change', '').replace('`', '')}".strip()
+    if not update["marked"]:
+        note = "The PR text predates the release-age marker, so its config's exceptions weren't checked."
+        return entry(forge, repo, title, url, [AGE_UNCHECKED], status, note)
+    for rule, gate, waived in rules():
+        if not rule_matches(rule, update):
+            continue
+        if (age is None and waived) or (age is not None and gate is not None and age + 1 > gate):
+            return None  # an exception AGE_EXCEPTIONS lists, kept
+    return entry(forge, repo, title, url, [f"{MERGED_YOUNG}: {title}"], status)
+
+
+def merged_prs():
+    """The Renovate PRs merged in the last MERGED_AGE_LOOKBACK_DAYS on the forges configured, as (forge,
+    repository, URL, merge time, body)."""
+    since = NOW - dt.timedelta(days=MERGED_AGE_LOOKBACK_DAYS)
+    found = []
+    if GITHUB_TOKEN and GITHUB_OWNER:
+        query = f"is:pr is:merged author:app/renovate user:{GITHUB_OWNER} merged:>={since.date().isoformat()}"
+        for pr in search(query, github_headers()):
+            merged = (pr.get("pull_request") or {}).get("merged_at")
+            if merged and dt.datetime.fromisoformat(merged) >= since:
+                repo = pr["repository_url"].split("/repos/", 1)[1]
+                found.append(("GitHub", repo, pr["html_url"], merged, pr["body"]))
+    if GITLAB_TOKEN and GITLAB_NAMESPACE:
+        stamp = urllib.parse.quote(since.isoformat())
+        for mr in gitlab_listing(f"merge_requests?state=merged&updated_after={stamp}"):
+            merged = mr.get("merged_at")
+            if mr["source_branch"].startswith("renovate/") and merged and dt.datetime.fromisoformat(merged) >= since:
+                repo = mr["references"]["full"].rsplit("!", 1)[0]
+                found.append(("GitLab", repo, mr["web_url"], merged, mr["description"]))
+    if FORGEJO_TOKEN:
+        api, headers = forgejo_api(), {"Authorization": f"token {FORGEJO_TOKEN}"}
+        for repo in FORGEJO_REPOS:
+            page = 1
+            while True:
+                url = f"{api}/repos/{repo}/pulls?state=closed&sort=recentupdate&limit=50&page={page}"
+                batch = fetch(url, headers, FORGEJO_TIMEOUT)
+                for pr in batch:
+                    merged = pr.get("merged_at")
+                    if pr["head"]["ref"].startswith("renovate/") and merged:
+                        if dt.datetime.fromisoformat(merged) >= since:
+                            found.append(("Forgejo", repo, pr["html_url"], merged, pr["body"]))
+                # Most recently updated first: a page that is all older than the window ends the read.
+                if len(batch) < 50 or all(dt.datetime.fromisoformat(pr["updated_at"]) < since for pr in batch):
+                    break
+                page += 1
+    return found
+
+
+def merged_age():
+    """The rows of recently merged Renovate PRs that didn't wait out the age policy, the exceptions of the
+    shared presets and the repository's own config left out (MERGED_AGE)."""
+    cache = {}
+
+    def rules_for(forge, repo):
+        def rules():
+            if (forge, repo) not in cache:
+                configs = renovate_configs()
+                chosen = configs[: len(CONFIG_PRESETS)] + [
+                    c for c in configs if (c["forge"], c["repo"]) == (forge, repo)
+                ]
+                cache[(forge, repo)] = [
+                    (rule, gate_days(rule.get("minimumReleaseAge")), waived)
+                    for c in chosen
+                    if c["config"] is not None
+                    for _, rule, _, waived in exception_rules(c["config"])
+                ]
+            return cache[(forge, repo)]
+
+        return rules
+
+    items = []
+    for forge, repo, url, merged_at, body in merged_prs():
+        merged = dt.datetime.fromisoformat(merged_at).astimezone(dt.UTC).date()
+        for row in table_rows(body):
+            if found := row_finding(forge, repo, url, row, merged, rules_for(forge, repo)):
+                items.append(found)
     return items
 
 
@@ -944,9 +1446,15 @@ def checks():
         if HOLDS_FORGE not in FORGE_NAMES:
             sys.exit("HOLDS_FORGE is github, gitlab or forgejo.")
         token = {"github": GITHUB_TOKEN, "gitlab": GITLAB_TOKEN, "forgejo": FORGEJO_TOKEN}[HOLDS_FORGE]
-        if not (HOLDS_REPO and token):
-            sys.exit(f"VERSION_HOLDS needs HOLDS_REPO and {HOLDS_FORGE.upper()}_TOKEN.")
+        if HOLDS_REPO and not token:
+            sys.exit(f"HOLDS_REPO needs {HOLDS_FORGE.upper()}_TOKEN.")
         found.append((HOLDS, version_holds, "holds"))
+    if CONFIG_PRESETS and not GITHUB_TOKEN and (VERSION_HOLDS or AGE_EXCEPTIONS or MERGED_AGE):
+        sys.exit("CONFIG_PRESETS are read from GitHub: they need GITHUB_TOKEN.")
+    if AGE_EXCEPTIONS:
+        found.append((EXCEPTIONS, age_exceptions, "exceptions"))
+    if MERGED_AGE:
+        found.append(("Merged release ages", merged_age, "entries"))
     return found
 
 
@@ -1070,13 +1578,18 @@ def hold(entries, asked):
     return out
 
 
-def holds_due(state):
-    """Whether the version holds go out today: every fourth Monday, on the first run after they're on, and
-    on the run after one that failed to deliver them."""
-    last = state.get("holds_last_sent")
-    if last is None or state.get("holds_pending"):
+def due_every_fourth_monday(state, name):
+    """Whether a list kept under name in the state goes out today: every fourth Monday, on the first run after
+    it's on, and on the run after one that failed to deliver it."""
+    last = state.get(f"{name}_last_sent")
+    if last is None or state.get(f"{name}_pending"):
         return True
     return NOW.weekday() == 0 and (NOW.date() - dt.date.fromisoformat(last)).days >= HOLDS_EVERY_DAYS
+
+
+def holds_due(state):
+    """Whether the version holds go out today (due_every_fourth_monday)."""
+    return due_every_fourth_monday(state, "holds")
 
 
 def held_long(name, found, state):
@@ -1104,6 +1617,7 @@ def held_long(name, found, state):
 def run():
     """Check the forges and send the list if needed; return what failed, for the exit status."""
     readers = forges() + checks()
+    CONFIG_CACHE.clear()
     try:
         with open(STATE) as f:
             state = json.load(f)
@@ -1136,11 +1650,18 @@ def run():
             open_urls = {pr["url"] for pr in prs}
             requested = {url: day for url, day in requested.items() if url in open_urls}
         state["rebase_requested"] = requested
-    items = [entry for name, entries in read.items() if name != HOLDS for entry in entries]
+    items = [entry for name, entries in read.items() if name not in (HOLDS, EXCEPTIONS) for entry in entries]
     # The holds are no news on their own: they never count as new, and are
     # listed only on the days they are due.
     holds = read.get(HOLDS, [])
     holds_today = bool(holds) and holds_due(state)
+    # The age gate exceptions are problems, but lasting ones: listed (all of
+    # them) when one is new, and otherwise every fourth Monday like the holds.
+    exceptions = read.get(EXCEPTIONS, [])
+    exception_keys = {key for entry in exceptions for key in keys(entry)}
+    new_exceptions = exception_keys - set(state.get("exceptions_sent", []))
+    exceptions_today = bool(exceptions) and (bool(new_exceptions) or due_every_fourth_monday(state, "exceptions"))
+    due_exceptions = exceptions if exceptions_today else []
 
     current = {key for entry in items for key in keys(entry)}
     sent_before = set(state.get("sent", []))
@@ -1152,7 +1673,7 @@ def run():
     if INFO_URL:
         problems = [entry for entry in items if not informational(entry)]
         messages = [
-            (problems, problems, "need you", False),
+            (problems + due_exceptions, problems, "need you", False),
             (
                 [e for e in items if informational(e)] + due_holds,
                 [e for e in items if informational(e)],
@@ -1161,25 +1682,30 @@ def run():
             ),
         ]
     else:
-        messages = [(items + due_holds, items, "need you", False)]
+        messages = [(items + due_holds + due_exceptions, items, "need you", False)]
     problems_new = [e for e in items if not informational(e) and new & set(keys(e))]
     reviewer_notes = review_requests(problems_new) if REVIEWER else []
     any_sent = False
     for listed, part, phrase, silent in messages:
         part_keys = {key for entry in part for key in keys(entry)}
         holds_here = bool(holds_today) and any(entry in holds for entry in listed)
-        if not ((part and (new & part_keys or reminder)) or holds_here):
+        exceptions_here = bool(due_exceptions) and any(entry in due_exceptions for entry in listed)
+        if not ((part and (new & part_keys or reminder)) or holds_here or exceptions_here):
             continue
         what = "PR(s)" if all("updated" not in e and "status" not in e for e in listed) else "item(s)"
         fresh = sum(1 for entry in part if new & set(keys(entry)))
+        if exceptions_here:
+            fresh += sum(1 for entry in due_exceptions if new_exceptions & set(keys(entry)))
         if fresh:
             why = f", {fresh} new"
         elif reminder and part:
             why = " (Monday reminder)"
+        elif exceptions_here and not holds_here:
+            why = " (age gate exception reminder)"
         else:
             why = " (version hold reminder)"
         title = f"Renovate: {len(listed)} {what} {phrase}{why}"
-        body = render(listed, new)
+        body = render(listed, new | new_exceptions)
         if not silent:
             body += "".join(f"\n\n{error}" for error in errors)
             ok = report.send(notify, APPRISE_URL, title, body, "info")
@@ -1193,17 +1719,26 @@ def run():
             state["holds_pending"] = not ok
             if ok:
                 state["holds_last_sent"] = today
+        if exceptions_here:
+            state["exceptions_pending"] = not ok
+            if ok:
+                state["exceptions_last_sent"] = today
+                state["exceptions_sent"] = sorted(exception_keys)
     if any_sent and delivered:
         sent = current
+    # A rule that is gone leaves the sent keys, so it counts as new if it comes back.
+    state["exceptions_sent"] = sorted(set(state.get("exceptions_sent", [])) & exception_keys)
     if any_sent:
         state["last_sent"] = today
     holds_found = (f"Version hold: {e['title']}" for e in holds)
+    exceptions_found = (f"Age gate exception: {e['repo']}: {e['title']}" for e in exceptions)
     urls = (e["url"] for e in items)
     print(
         f"{len(items)} {'PR(s)' if all('updated' not in e and 'status' not in e for e in items) else 'item(s)'} "
         f"need you, {len(new)} new reason(s)",
         *urls,
         *holds_found,
+        *exceptions_found,
         *errors,
         *reviewer_notes,
         *rebase_notes,
