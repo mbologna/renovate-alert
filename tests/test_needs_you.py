@@ -1752,3 +1752,55 @@ def test_gitlab_dashboard_problems_in_a_user_namespace(forges, monkeypatch):
     body = sent[0][1]
     assert body.startswith("GitLab owner/app\n- ⚠️ WARN: Base branch does not exist\n")
     assert body.count("Repository Problem on the Dependency Dashboard") == 2
+
+
+PENDING_BODY = """This issue lists Renovate updates and detected dependencies.
+
+## Pending Status Checks
+
+The following updates await pending status checks. To force their creation now, click on a checkbox below.
+
+ - [ ] <!-- approvePr-branch=renovate/foo-1.x -->chore(deps): update foo from 1.1 to 1.2 (minor)
+
+## Detected Dependencies
+"""
+
+
+def test_github_held_update_listed_after_pending_days(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub")
+    route_github(fake, [], dashboards=[dashboard("owner/app", body=PENDING_BODY, days=0)])
+    # First sighting: an update can rightly wait up to 30 days for its age gate.
+    ny.run()
+    assert sent == []
+    state = json.load(open(ny.STATE))
+    assert state["pending_seen"] == {
+        "GitHub": {"https://github.com/owner/app/issues/1 renovate/foo-1.x": TUESDAY.isoformat()}
+    }
+    # 36 days on, still held: no release date, or stuck.
+    monkeypatch.setattr(ny, "NOW", TUESDAY + dt.timedelta(days=36))
+    ny.run()
+    title, body = sent[0]
+    assert title == "Renovate: 1 item(s) need you, 1 new"
+    assert body == (
+        "GitHub owner/app\n"
+        "- update foo from 1.1 to 1.2 (minor)\n"
+        "  pending 36 days on the dashboard (no release date, or stuck) (new)\n"
+        "  https://github.com/owner/app/issues/1"
+    )
+    # It leaves the dashboard: it leaves the state too.
+    route_github(fake, [], dashboards=[dashboard("owner/app", body=QUIET_BODY, days=0)])
+    ny.run()
+    assert json.load(open(ny.STATE))["pending_seen"] == {"GitHub": {}}
+
+
+def test_gitlab_held_update_listed_after_pending_days(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitLab")
+    route_gitlab(fake, dashboards=[gitlab_dashboard("owner/app", PENDING_BODY)])
+    ny.run()
+    assert sent == []
+    monkeypatch.setattr(ny, "PENDING_DAYS", 10)
+    monkeypatch.setattr(ny, "NOW", TUESDAY + dt.timedelta(days=10))
+    ny.run()
+    assert "- update foo from 1.1 to 1.2 (minor)\n  pending 10 days on the dashboard" in sent[0][1]

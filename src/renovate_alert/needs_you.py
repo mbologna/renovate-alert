@@ -12,7 +12,8 @@ also lists a repository whose Dependency Dashboard still has updates awaiting
 their schedule after DASHBOARD_STALE_DAYS without a change: the Renovate app
 has not visited it for a whole schedule window. On GitHub and GitLab each
 Repository Problem on a Dependency Dashboard is listed too, a failed lookup
-included. With OPEN_PR_DAYS set, the
+included, and so is an update that has sat in its Pending Status Checks for
+PENDING_DAYS. With OPEN_PR_DAYS set, the
 PRs that aren't Renovate's join the list once they are that many days old.
 
 A red PR is listed once its CI has stayed red for RED_PR_HOURS (default 24):
@@ -176,6 +177,15 @@ WARNING_BLOCK = re.compile(r"^>\s*(\[!WARNING\]|⚠️?\s*\*\*Warning\*\*)\s*$")
 # review, and the shared preset's CI rejects new waivers, so one showing up
 # is a rule to fix.
 HARMLESS_PROBLEMS = ("Could not determine resolved version after updating package file",)
+# A dashboard item: an unchecked box naming a renovate/ branch.
+ITEM = re.compile(r"^ - \[ \] <!-- [\w-]+=(?P<branch>[^ ]+) -->\[?(?P<title>.*?)(\]\(pulls/\d+\))?$")
+# An update in a dashboard's Pending Status Checks this many days is listed:
+# longer than the longest age gate (30 days for a major), so it is held for
+# lack of a release date, or stuck. The run log check reads the same
+# variable for Forgejo's dashboard.
+PENDING_DAYS = int(os.environ.get("PENDING_DAYS") or 35)
+# The key reason of a held update; the branch follows.
+PENDING = "pending"
 # The key reasons of an automerge PR that stays open and of a PR that isn't Renovate's.
 NOT_AUTOMERGED = "automerge didn't merge"
 NOT_MERGED = "not merged"
@@ -315,6 +325,37 @@ def red_since(failures):
     return first.isoformat() if first else ""
 
 
+def sections(body):
+    """A dashboard's "## " sections, as lists of lines."""
+    out, name = {}, None
+    for line in body.splitlines():
+        if line.startswith("## "):
+            name = line[3:].strip()
+            out[name] = []
+        elif name:
+            out[name].append(line)
+    return out
+
+
+def items(lines):
+    """The renovate/ branches the lines' unchecked boxes name, with their titles."""
+    found = {}
+    for line in lines:
+        m = ITEM.match(line)
+        if m and m["branch"].startswith("renovate/"):
+            found[m["branch"]] = re.sub(r"^chore\(deps\): ", "", m["title"])
+    return found
+
+
+def pending_entries(forge, repo, url, body):
+    """A dashboard's Pending Status Checks updates, as candidates run() lists once they have waited PENDING_DAYS."""
+    held = items(sections(body or "").get("Pending Status Checks", []))
+    return [
+        entry(forge, repo, title, url, [f"{PENDING}: {branch}"], "") | {"_pending": f"{url} {branch}"}
+        for branch, title in held.items()
+    ]
+
+
 def dashboard_problems(body):
     """A Dependency Dashboard's Repository Problems and lookup warnings, the harmless ones left out.
 
@@ -367,6 +408,7 @@ def github_dashboards(headers):
             continue
         repo = issue["repository_url"].split("/repos/", 1)[1]
         items += problem_entries("GitHub", repo, issue["html_url"], issue["body"])
+        items += pending_entries("GitHub", repo, issue["html_url"], issue["body"])
         if DASHBOARD_STALE_DAYS <= 0 or not AWAITING.search(issue["body"] or ""):
             continue
         if days_since(issue["updated_at"]) < DASHBOARD_STALE_DAYS:
@@ -498,14 +540,11 @@ def gitlab():
                 f"{api}/projects/{p['id']}/issues?state=opened&in=title&search={DASHBOARD_SEARCH}", headers
             )
         ]
-    items = [
-        problem
-        for issue in dashboards
-        if issue["title"] == DASHBOARD_TITLE
-        for problem in problem_entries(
-            "GitLab", issue["references"]["full"].rsplit("#", 1)[0], issue["web_url"], issue["description"]
-        )
-    ]
+    items = []
+    for issue in dashboards:
+        if issue["title"] == DASHBOARD_TITLE:
+            repo, url, body = issue["references"]["full"].rsplit("#", 1)[0], issue["web_url"], issue["description"]
+            items += problem_entries("GitLab", repo, url, body) + pending_entries("GitLab", repo, url, body)
     for mr in mrs:
         if mr.get("draft"):
             continue
@@ -1040,6 +1079,28 @@ def holds_due(state):
     return NOW.weekday() == 0 and (NOW.date() - dt.date.fromisoformat(last)).days >= HOLDS_EVERY_DAYS
 
 
+def held_long(name, found, state):
+    """found, with each held update (a pending_entries candidate) kept only once it has waited PENDING_DAYS.
+
+    Its first sighting is kept per forge in state["pending_seen"]; an update
+    that leaves the dashboard leaves the state too.
+    """
+    seen = state.setdefault("pending_seen", {})
+    before, now_seen, out = seen.get(name, {}), {}, []
+    for entry in found:
+        key = entry.pop("_pending", None)
+        if key is None:
+            out.append(entry)
+            continue
+        now_seen[key] = first = before.get(key, NOW.isoformat())
+        days = days_since(first)
+        if days >= PENDING_DAYS:
+            out.append(entry | {"status": f"pending {days} days on the dashboard (no release date, or stuck)"})
+    if now_seen or name in seen:
+        seen[name] = now_seen
+    return out
+
+
 def run():
     """Check the forges and send the list if needed; return what failed, for the exit status."""
     readers = forges() + checks()
@@ -1061,6 +1122,7 @@ def run():
             all_read = all_read and what != "PRs"
             continue
         prs += [entry.pop("_pr") for entry in found if "_pr" in entry]
+        found = held_long(name, found, state)
         read[name] = [entry for entry in found if entry["reasons"]]
     rebase_notes = []
     if REBASE_RED_PR_HOURS > 0:

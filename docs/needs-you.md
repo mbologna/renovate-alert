@@ -151,6 +151,13 @@ project's issues (`in=title&search=Dependency Dashboard`), or the group's. The
 key holds the problem, so one appearing or clearing never re-sends the others.
 Forgejo's dashboard is the run log check's (`FORGE_API`).
 
+An update in a GitHub or GitLab dashboard's `## Pending Status Checks` is an entry too, once
+it has been there `PENDING_DAYS` (default 35, longer than the longest age gate): held for
+lack of a release date, or stuck. Renovate opens no PR for an update whose source has no
+date, and the hosted app leaves no run logs, so this is the only place it shows. The first
+sighting of each is kept per forge in the state file (`pending_seen`); one that leaves the
+dashboard leaves the state.
+
 ## The message
 
 Entries are grouped by forge and repository. Each has its title, a status line
