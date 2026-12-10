@@ -20,9 +20,21 @@ to `on`, read with the needs-you tokens, and list problems, which go to
 Other digests (a git branch's commit) have no policy. Pins, lock file
 maintenance, rollbacks, replacements and bumps bring no new release and are
 never checked. Your own builds, which the policy lets through at once, are
-left out: a dependency whose name, package or source URL contains
-`OWN_PATTERN`, and a rule that only matches such names (or only
-`OWN_DATASOURCES`). Both are empty by default, so nothing counts as your own.
+left out: a dependency whose name or package name matches one of `OWN_NAMES`,
+and a rule that only matches such names (or only `OWN_DATASOURCES`). Both are
+empty by default, so nothing counts as your own.
+
+`OWN_NAMES` takes Renovate match patterns, comma-separated: globs, exact names
+and `/regex/`. Anchor them to the owner position, on the hosts where the
+namespace is yours (`mbologna/**`, `ghcr.io/mbologna/**`,
+`registry.gitlab.com/mbologna/**`), and list unscoped packages by exact name: a
+`mbologna` segment anywhere in a name (another account's
+`ghcr.io/x/mbologna/y`, `quay.io/mbologna`) belongs to someone else. A rule
+counts as your own if one of its name matchers lists only patterns that
+`OWN_NAMES` matches, so `mbologna/**` does and a loose `**/mbologna/**`
+doesn't. Source URLs never count: a package's own metadata sets them.
+`OWN_PATTERN`, text anywhere in a name, package or source URL, is the older,
+looser form.
 
 ## Merged PRs (MERGED_AGE)
 

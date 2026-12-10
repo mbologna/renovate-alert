@@ -659,3 +659,52 @@ def test_merged_age_findings_ask_no_review(github_only, monkeypatch):
     assert ny.run() == []
     assert len(sent) == 1
     assert not any("requested_reviewers" in req.full_url for req, _ in fake.requests)
+
+
+OWN_NAMES = [
+    "mbologna/**",
+    "ghcr.io/mbologna/**",
+    "registry.gitlab.com/mbologna/**",
+    "https://github.com/mbologna/**",
+    "thelounge-theme-chat",
+]
+
+
+def test_own_names_are_anchored(monkeypatch):
+    monkeypatch.setattr(ny, "OWN_NAMES", OWN_NAMES)
+    assert ny.own("mbologna/.github") and ny.own("ghcr.io/mbologna/app") and ny.own("thelounge-theme-chat")
+    assert ny.own(None, "registry.gitlab.com/mbologna/qbittorrent-tools/windows-iso-fetcher")
+    # mbologna anywhere else is someone else's name
+    for name in (
+        "ghcr.io/attacker/mbologna/payload",
+        "registry.gitlab.com/x/mbologna/img",
+        "quay.io/mbologna/x",
+        "attacker/mbologna",
+        "mbologna-fan/x",
+    ):
+        assert not ny.own(name), name
+    # a source URL comes from the package's own metadata: never proof of ownership
+    assert not ny.own("left-pad", urls=("https://github.com/mbologna/left-pad",))
+
+
+def test_row_finding_own_names(monkeypatch):
+    monkeypatch.setattr(ny, "OWN_NAMES", OWN_NAMES)
+    assert finding(row(package="[mbologna/.github](https://github.com/mbologna/.github)", days=0)) is None
+    assert finding(row(days=0, mark=marker(package="ghcr.io/mbologna/app"))) is None
+    assert finding(row(package="thelounge-theme-chat", days=0)) is None
+    # a foreign package claiming a mbologna source, merged the day it came out, is flagged
+    assert finding(row(days=0, mark=marker(source="https://github.com/mbologna/x"))) is not None
+
+
+def test_own_rule_with_own_names(monkeypatch):
+    monkeypatch.setattr(ny, "OWN_NAMES", OWN_NAMES)
+    assert ny.own_rule({"matchPackageNames": ["mbologna/**", "ghcr.io/mbologna/**"]})
+    assert ny.own_rule(
+        {
+            "matchDatasources": ["npm"],
+            "matchPackageNames": ["thelounge-theme-chat"],
+            "matchSourceUrls": ["https://github.com/mbologna/**"],
+        }
+    )
+    assert not ny.own_rule({"matchPackageNames": ["**/mbologna/**"]})  # loose: matches other people's names
+    assert not ny.own_rule({"matchSourceUrls": ["https://github.com/mbologna/**"]})  # a source URL alone

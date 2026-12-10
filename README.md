@@ -185,7 +185,8 @@ Every variable the code reads:
 | `AGE_DIGEST_DAYS` | `2` | The policy for a digest of `AGE_DIGEST_DATASOURCES` |
 | `AGE_DIGEST_DATASOURCES` | `docker` | Datasources whose digests (image rebuilds) the digest policy covers, comma-separated |
 | `AGE_ACTIONS_DIGEST_DAYS` | `7` | The policy for a GitHub Action's digest |
-| `OWN_PATTERN` | | Text in a name, package or source URL that marks your own builds, which the policy lets through |
+| `OWN_NAMES` | | Renovate match patterns, comma-separated, for your own builds, which the policy lets through: globs anchored to the owner position (`mbologna/**,ghcr.io/mbologna/**`), exact names, `/regex/`. Matched against names, never source URLs |
+| `OWN_PATTERN` | | Older, looser form: text anywhere in a name, package or source URL |
 | `OWN_DATASOURCES` | | Datasources only your own builds use, comma-separated |
 | `CONFIG_PRESETS` | | Shared presets read with the repositories' configs: `owner/repo:path` on GitHub, comma-separated |
 | **One report** | | |
