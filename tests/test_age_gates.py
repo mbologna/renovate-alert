@@ -205,6 +205,12 @@ def test_exception_rules_skip_own_disabled_and_compliant(monkeypatch):
             {"matchPackageNames": ["**/mbologna/**"], "minimumReleaseAge": "1 minute"},
             {"matchSourceUrls": ["https://github.com/mbologna/**"], "minimumReleaseAge": "1 minute"},
             {"matchDatasources": ["custom.ghcr-packages"], "minimumReleaseAge": "1 minute"},
+            # matchers AND: the source URL alone limits the rule to own builds
+            {
+                "matchDepNames": ["/^thelounge-/"],
+                "matchSourceUrls": ["https://github.com/mbologna/**"],
+                "minimumReleaseAge": "1 minute",
+            },
             {"matchPackageNames": ["tailscale-operator"], "minimumReleaseAge": "3 days", "enabled": False},
             {"matchPackageNames": ["tailscale-operator"], "minimumReleaseAge": "3 days"},
             {"matchUpdateTypes": ["major"], "minimumReleaseAge": "30 days"},
@@ -213,11 +219,11 @@ def test_exception_rules_skip_own_disabled_and_compliant(monkeypatch):
     found = ny.exception_rules(config)
     assert [(n, short) for n, _, short, _ in found] == [
         (None, [("patch", 7), ("minor", 14), ("major", 30)]),
-        (4, [("patch", 7), ("minor", 14), ("major", 30)]),
+        (5, [("patch", 7), ("minor", 14), ("major", 30)]),
     ]
     monkeypatch.setattr(ny, "OWN_PATTERN", "")
     monkeypatch.setattr(ny, "OWN_DATASOURCES", set())
-    assert len(ny.exception_rules(config)) == 5  # no own builds without OWN_PATTERN and OWN_DATASOURCES
+    assert len(ny.exception_rules(config)) == 6  # no own builds without OWN_PATTERN and OWN_DATASOURCES
 
 
 def test_table_rows_and_row_update():

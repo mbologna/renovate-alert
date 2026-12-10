@@ -1170,11 +1170,12 @@ def own(*names):
 
 
 def own_rule(rule):
-    """A rule for your own builds only: every positive name matcher has OWN_PATTERN, or every datasource is one
-    of OWN_DATASOURCES."""
-    names = [p for m in MATCHERS for p in as_list(rule.get(m)) if not p.startswith("!")]
-    if names and all(own(name) for name in names):
-        return True
+    """A rule for your own builds only: one name matcher whose positive patterns all have OWN_PATTERN (Renovate
+    ANDs the matchers, so that one limits the whole rule), or every datasource is one of OWN_DATASOURCES."""
+    for matcher in MATCHERS:
+        names = [p for p in as_list(rule.get(matcher)) if not p.startswith("!")]
+        if names and all(own(name) for name in names):
+            return True
     datasources = [d for d in as_list(rule.get("matchDatasources")) if not d.startswith("!")]
     return bool(datasources and OWN_DATASOURCES) and set(datasources) <= OWN_DATASOURCES
 
