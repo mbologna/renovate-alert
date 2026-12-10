@@ -180,6 +180,8 @@ section (`first_seen` in the state file). It is reported at `RATE_LIMITED_DAYS`
 (default 10: the queue drains about 24 merges a week) as "rate-limited (queue
 not draining)", or at `PENDING_DAYS` (default 35: the longest
 `minimumReleaseAge` is 30 days) as "pending (likely no release timestamp)".
+The same goes for the GitHub and GitLab dashboards, from the needs-you check
+([needs-you.md](needs-you.md#dashboard-problems)), since the hosted Renovate app leaves no run logs.
 
 An open PR labelled `AUTOMERGE_LABEL` is reported once it is
 `OPEN_AUTOMERGE_DAYS` old (default 8: the next Tuesday to Thursday merge

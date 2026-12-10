@@ -46,6 +46,9 @@ import urllib.request
 from renovate_alert import gcs, needs_you, open_issues, report
 from renovate_alert.report import notify
 
+# The dashboard parser, shared with needs_you (the GitHub and GitLab dashboards).
+ITEM, sections, items = needs_you.ITEM, needs_you.sections, needs_you.items
+
 # FORGE_API is the Forgejo/Gitea API base, e.g. https://codeberg.org/api/v1
 # (CODEBERG_API, its first name, still works). Unset: run logs only, no
 # dashboard or PR checks (e.g. a Renovate run on GitLab).
@@ -180,7 +183,6 @@ PACKAGE_FILES = "packageFiles with updates"
 RECORDS = (DATELESS, FINISHED, PACKAGE_FILES, *CAUSES)
 
 NOW = dt.datetime.now(dt.UTC)
-ITEM = re.compile(r"^ - \[ \] <!-- [\w-]+=(?P<branch>[^ ]+) -->\[?(?P<title>.*?)(\]\(pulls/\d+\))?$")
 
 
 # Codeberg answered 504s and timed out reads on 2026-11-16; one timeout
@@ -206,26 +208,6 @@ def get(path, sleep=time.sleep):
                 raise
         sleep(READ_RETRY_SECONDS * attempt)
     raise AssertionError("unreachable")
-
-
-def sections(body):
-    out, name = {}, None
-    for line in body.splitlines():
-        if line.startswith("## "):
-            name = line[3:].strip()
-            out[name] = []
-        elif name:
-            out[name].append(line)
-    return out
-
-
-def items(lines):
-    found = {}
-    for line in lines:
-        m = ITEM.match(line)
-        if m and m["branch"].startswith("renovate/"):
-            found[m["branch"]] = re.sub(r"^chore\(deps\): ", "", m["title"])
-    return found
 
 
 def log_source():

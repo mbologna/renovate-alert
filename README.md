@@ -42,6 +42,8 @@ With `NEEDS_YOU` ([docs/needs-you.md](docs/needs-you.md)) and the upkeep checks
 - A Renovate PR is held for manual review, or its CI has been red for `RED_PR_HOURS`.
 - A Renovate automerge PR on GitHub or GitLab has stayed open longer than `STUCK_AUTOMERGE_DAYS`.
 - A Dependency Dashboard on GitHub or GitLab lists a Repository Problem or a failed lookup.
+- An update has sat in a GitHub or GitLab dashboard's Pending Status Checks for `PENDING_DAYS`:
+  held for lack of a release date, or stuck (the hosted Renovate app leaves no run logs to read).
 - With `OPEN_PR_DAYS`, a PR that isn't Renovate's has been open that long.
 - The Renovate app has stopped visiting a GitHub repository.
 - GitLab CI minutes, or a project's storage, are near the quota.
