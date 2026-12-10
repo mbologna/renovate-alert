@@ -144,8 +144,8 @@ this off. The entry links the dashboard and says how many days it has been.
 
 On GitHub and GitLab, every Repository Problem on a Dependency Dashboard (an
 open issue titled exactly `DASHBOARD_TITLE`) is an entry of its own: each
-` - ` line under `## Repository Problems`, and each `> [!WARNING]` block of a
-failed lookup, minus the harmless lines in `HARMLESS_PROBLEMS`. On GitHub the
+` - ` line under `## Repository Problems`, and each warning block of a failed
+lookup (`> [!WARNING]`, or `> ⚠️ **Warning**` on GitLab), minus the harmless lines in `HARMLESS_PROBLEMS`. On GitHub the
 dashboards come from the same search as the stale ones; on GitLab from each
 project's issues (`in=title&search=Dependency Dashboard`), or the group's. The
 key holds the problem, so one appearing or clearing never re-sends the others.
