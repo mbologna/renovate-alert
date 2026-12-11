@@ -72,6 +72,21 @@ creates a branch only once its updates have passed their age gate, so the days
 count from a PR that could merge. On Forgejo the run log check reports these
 for the dashboard's repository (`OPEN_AUTOMERGE_DAYS`, in [checks.md](checks.md)).
 
+Its automerge is off because a matching PR was merged before: Renovate wrote
+"Automerge: Disabled because a matching PR was automerged previously" into its
+text. Renovate's merged-PR guard found a merged PR with the same branch and
+title (one merged by hand counts too) and won't automerge the update again, so
+the PR waits for a person whatever its age. It is listed at once, on every
+forge, as "automerge off: the same update was merged before", in place of the
+automerge that didn't happen, with what to do: merge it by hand, which
+completes the earlier merge. Neither a rebase nor a new title brings automerge
+back, so it gets no rebase request. It happens when a manager or a match is
+added while the update's PR is open and that PR merges before Renovate rebases
+it: the newly matched file is left at the old version, and the next run
+proposes the same update for it (rancher-platform #161 after #133, 2026-12).
+Renovate's `recreateWhen: always` would skip the guard, but it would also
+re-merge an update that was reverted, with no review, so the guard stays.
+
 ## Problems and the rest
 
 By default every entry goes into the one message. With `NEEDS_YOU_INFO_URL` set,

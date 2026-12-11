@@ -211,6 +211,13 @@ FAILED_RUN_CONCLUSIONS = FAILED_CONCLUSIONS | {"action_required"}
 # The preset's PR note for a held update; the line is quoted as it stands,
 # without its emoji and bold markup.
 WHY = re.compile(r"^[\W_]*(why this waits for you\b.*)", re.IGNORECASE)
+# Renovate's PR body line when its merged-PR guard turned automerge off: a merged
+# PR with the same branch and title exists (one merged by hand counts too), so
+# Renovate won't automerge the update again. Neither a rebase nor a new title
+# brings automerge back.
+MERGED_BEFORE_LINE = re.compile(
+    r"^[\W_]*automerge[\W_]*disabled because a matching PR was automerged previously", re.IGNORECASE
+)
 AWAITING = re.compile(r"^## Awaiting Schedule\s*$", re.MULTILINE)
 # The key reason of a stale dashboard; the message says how many days.
 NOT_VISITED = "not visited by Renovate"
@@ -240,6 +247,12 @@ PENDING_DAYS = int(os.environ.get("PENDING_DAYS") or 35)
 PENDING = "pending"
 # The key reasons of an automerge PR that stays open and of a PR that isn't Renovate's.
 NOT_AUTOMERGED = "automerge didn't merge"
+# The key reason of an automerge PR whose automerge Renovate's merged-PR guard
+# turned off (MERGED_BEFORE_LINE), and the note that says what to do.
+MERGED_BEFORE = "automerge off: the same update was merged before"
+MERGED_BEFORE_NOTE = (
+    "Renovate's merged-PR guard (an earlier PR with this title was merged): merge it by hand; it completes that merge"
+)
 NOT_MERGED = "not merged"
 # The reasons that wait for you without being a problem (NEEDS_YOU_INFO_URL).
 MANUAL_REVIEW = "manual review"
@@ -303,6 +316,11 @@ def why_note(body):
     return ""
 
 
+def merged_before(body):
+    """Whether Renovate's merged-PR guard turned the PR's automerge off (MERGED_BEFORE_LINE)."""
+    return any(MERGED_BEFORE_LINE.match(line.replace("**", "")) for line in (body or "").splitlines())
+
+
 def merge_note(merge_state, author=""):
     """The note under a PR that stays open: who opened it and what the forge says of merging it."""
     parts = [f"by {author}"] if author else []
@@ -315,12 +333,17 @@ def item(forge, repo, title, url, labels, created, body, failed, merge_state="",
     failed: the names of its failed checks, red since red_since (their earliest
     failure; the PR's creation when the forge gives no time); listed once that
     is RED_PR_HOURS ago. stuck_days: an automerge PR this many days old with no
-    other reason and no red check is listed too (0: never).
+    other reason and no red check is listed too (0: never). An automerge PR
+    whose automerge Renovate's merged-PR guard turned off is listed at once,
+    since it won't merge by itself; a rebase doesn't help it either.
     """
     reasons, note = [], ""
     if MANUAL_REVIEW_LABEL in labels or AUTOMERGE_LABEL not in labels:
         reasons.append(MANUAL_REVIEW)
         note = why_note(body)
+    elif merged_before(body):
+        reasons.append(MERGED_BEFORE)
+        note = MERGED_BEFORE_NOTE
     if failed and hours_since(red_since or created) >= RED_PR_HOURS:
         reasons.append(f"CI failed: {', '.join(sorted(set(failed)))}")
     if not reasons and not failed and 0 < stuck_days <= days_since(created):
