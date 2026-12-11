@@ -176,7 +176,9 @@ def route_gitlab(fake, mrs=(), pipelines=None, jobs=None, dashboards=()):
         fake.routes[f"{GL}/projects/11/pipelines/{pipeline}/jobs?scope%5B%5D=failed&per_page=100&page=1"] = found
 
 
-def gitlab_mr(iid, branch="renovate/python-3.x", labels=("dependencies", "manual-review"), days=1, draft=False):
+def gitlab_mr(
+    iid, branch="renovate/python-3.x", labels=("dependencies", "manual-review"), days=1, draft=False, body=""
+):
     return {
         "iid": iid,
         "project_id": 11,
@@ -187,7 +189,7 @@ def gitlab_mr(iid, branch="renovate/python-3.x", labels=("dependencies", "manual
         "labels": list(labels),
         "created_at": ago(days),
         "draft": draft,
-        "description": "",
+        "description": body,
     }
 
 
@@ -525,6 +527,52 @@ def test_stuck_automerge_days_zero_turns_it_off(forges, monkeypatch):
     route_github(fake, [github_pr(1, days=400)])
     ny.run()
     assert sent == []
+
+
+# Renovate's PR body when its merged-PR guard turned automerge off.
+MERGED_BEFORE_BODY = (
+    "📅 **Schedule**: Branch creation - At any time (no schedule defined)\n\n"
+    "🚦 **Automerge**: Disabled because a matching PR was automerged previously.\n\n"
+    "♻ **Rebasing**: Whenever PR becomes conflicted, or you tick the rebase/retry checkbox.\n"
+)
+
+
+def test_merged_before_listed_at_once_on_every_forge(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub", "GitLab", "Forgejo")
+    prs = [
+        github_pr(1, days=1, body=MERGED_BEFORE_BODY),  # a day old: listed already
+        github_pr(2, days=20, body=MERGED_BEFORE_BODY),  # old and green: this reason, not "didn't merge"
+        github_pr(3, days=1),  # automerge as usual: not listed
+    ]
+    route_github(fake, prs)
+    route_gitlab(fake, [gitlab_mr(5, labels=("automerge",), days=1, body=MERGED_BEFORE_BODY)])
+    # Plain text, no emoji or bold: still Renovate's line.
+    plain = "Automerge: Disabled because a matching PR was automerged previously."
+    route_forgejo(fake, [forgejo_pr(7, days=1, body=plain)])
+    assert ny.run() == []
+    title, body = sent[0]
+    assert title == "Renovate: 4 PR(s) need you, 4 new"
+    for update in ("thing 1", "thing 2", "python 5", "traefik 7"):
+        assert f"update {update}\n  automerge off: the same update was merged before, open " in body
+    assert body.count(f"  {ny.MERGED_BEFORE_NOTE}\n") == 4
+    assert "automerge didn't merge" not in body
+    assert "thing 3" not in body
+
+
+def test_merged_before_gets_no_rebase(rebases, monkeypatch):
+    fake, sent = rebases
+    only(monkeypatch, "GitHub")
+    route_github(fake, [github_pr(1, days=20, body=MERGED_BEFORE_BODY + RENOVATE_BODY)])
+    assert ny.run() == []
+    assert writes(fake) == []
+    assert "update thing 1\n  automerge off: the same update was merged before" in sent[0][1]
+
+
+def test_merged_before_leaves_a_manual_review_alone():
+    labels = {ny.MANUAL_REVIEW_LABEL, ny.AUTOMERGE_LABEL}
+    found = ny.item("GitHub", "owner/app", "t", "u", labels, ago(1), MERGED_BEFORE_BODY, [])
+    assert found["reasons"] == [ny.MANUAL_REVIEW]
 
 
 def test_open_prs_that_are_not_renovates(forges, monkeypatch):
