@@ -171,7 +171,11 @@ problem of its own, and so is each warning block (a failed dependency lookup:
 resolved version after updating package file` (Terraform provider and lock file
 branches log it every run, and the update goes ahead). `timestamp-optional,
 proceeding` was skipped too until 2026-12-09; a waived age gate is now a rule to
-fix (see `needs_you.HARMLESS_PROBLEMS`).
+fix (see `needs_you.HARMLESS_PROBLEMS`). In the message a problem loses
+Renovate's "⚠️ WARN:" in front and "See debug logs for more information" at
+the end, and the same problem on several dashboards is one entry that names the
+repositories (`needs_you.render`); each repository's problem keeps its own key,
+so one repository more is news.
 
 Stuck updates are the unchecked items ` - [ ] <!-- ...=renovate/... -->` under
 `## Rate-Limited` and `## Pending Status Checks`, with `chore(deps): ` cut from

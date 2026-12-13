@@ -32,7 +32,10 @@ nothing more. The PR stays off the list for that run, as Renovate is about to
 replace its head; the new head's CI starts the RED_PR_HOURS count again.
 
 The message goes out when something new appears, and again every Monday as a
-reminder while the list is not empty. What was last sent is kept in
+reminder while the list is not empty. Only the Monday one lists everything:
+on other days the new entries come in full and the others as a count. The same
+dashboard problem on several repositories is one entry naming them, without
+Renovate's "WARN:" and "See debug logs" around it. What was last sent is kept in
 STATE_DIR (default LOG_DIR)/needs-you-state.json, keyed by PR URL and reason, so a PR that merely
 stays open is not repeated, and one that goes away and comes back is.
 
@@ -223,6 +226,10 @@ AWAITING = re.compile(r"^## Awaiting Schedule\s*$", re.MULTILINE)
 NOT_VISITED = "not visited by Renovate"
 # The key reason of a Repository Problem on a dashboard, followed by the problem.
 DASHBOARD_PROBLEM = "dashboard problem"
+DASHBOARD_STATUS = "Repository Problem on the Dependency Dashboard"
+# Renovate's wrapping around a dashboard problem, left out of the message.
+PROBLEM_PREFIX = re.compile(r"^(?:⚠️\s*)?(?:WARN|WARNING|ERROR):\s*", re.IGNORECASE)
+PROBLEM_SUFFIX = re.compile(r"\s*See debug logs for more information\.?$")
 # The first line of a dashboard's warning block (a failed lookup): GitHub and
 # Forgejo render the alert syntax, GitLab gets an emoji and bold instead.
 WARNING_BLOCK = re.compile(r"^>\s*(\[!WARNING\]|⚠️?\s*\*\*Warning\*\*)\s*$")
@@ -469,9 +476,8 @@ def dashboard_problems(body):
 
 def problem_entries(forge, repo, url, body):
     """One entry per problem on a dashboard, keyed by the problem, so one appearing never re-sends the others."""
-    status = "Repository Problem on the Dependency Dashboard"
     return [
-        entry(forge, repo, problem, url, [f"{DASHBOARD_PROBLEM}: {problem}"], status)
+        entry(forge, repo, problem, url, [f"{DASHBOARD_PROBLEM}: {problem}"], DASHBOARD_STATUS)
         for problem in dashboard_problems(body)
     ]
 
@@ -1512,19 +1518,46 @@ def status(entry):
     return f"{'; '.join(entry['reasons'])}, open {days} day{'' if days == 1 else 's'}"
 
 
+def problem_text(title):
+    """A dashboard problem without Renovate's "⚠️ WARN:" and "See debug logs for more information"."""
+    return PROBLEM_SUFFIX.sub("", PROBLEM_PREFIX.sub("", title)).strip()
+
+
 def render(items, new):
+    """The entries grouped by repository; a dashboard problem that several
+    repositories share is one block naming them (2026-12-12: the same
+    releaseTimestamp warning on 20 dashboards filled two messages)."""
+    shared = {}
+    for e in items:
+        if e.get("status") == DASHBOARD_STATUS:
+            shared.setdefault(problem_text(e["title"]), []).append(e)
+    shared = {text: es for text, es in shared.items() if len(es) > 1}
+    grouped = {id(e) for es in shared.values() for e in es}
     lines, group = [], None
-    for entry in sorted(items, key=lambda e: (e["forge"], e["repo"], e["created"])):
+    for entry in sorted(
+        (e for e in items if id(e) not in grouped), key=lambda e: (e["forge"], e["repo"], e["created"])
+    ):
         if (entry["forge"], entry["repo"]) != group:
             group = entry["forge"], entry["repo"]
             lines += [""] if lines else []
             lines.append(f"{entry['forge']} {entry['repo']}")
         flag = " (new)" if new & set(keys(entry)) else ""
-        lines.append(f"- {entry['title']}")
+        title = problem_text(entry["title"]) if entry.get("status") == DASHBOARD_STATUS else entry["title"]
+        lines.append(f"- {title}")
         lines.append(f"  {status(entry)}{flag}")
         if entry["note"]:
             lines.append(f"  {entry['note']}")
         lines.append(f"  {entry['url']}")
+    for text, es in sorted(shared.items()):
+        lines += [""] if lines else []
+        flag = " (new)" if any(new & set(keys(e)) for e in es) else ""
+        lines.append(f"Dependency Dashboards of {len(es)} repositories{flag}")
+        lines.append(f"- {text}")
+        by_forge = {}
+        for e in sorted(es, key=lambda e: (e["forge"], e["repo"])):
+            by_forge.setdefault(e["forge"], []).append(e["repo"].split("/", 1)[-1])
+        for forge, repos in by_forge.items():
+            lines.append(f"  {forge}: {', '.join(repos)}")
     return "\n".join(lines)
 
 
@@ -1744,7 +1777,17 @@ def run():
         else:
             why = " (version hold reminder)"
         title = f"Renovate: {len(listed)} {what} {phrase}{why}"
-        body = render(listed, new | new_exceptions)
+        # The full list on the Monday reminder; otherwise what is new (and the
+        # holds and exceptions due today) in full, the rest as a count.
+        shown = listed
+        if not reminder:
+            due = due_holds + due_exceptions
+            shown = [e for e in listed if new & set(keys(e)) or new_exceptions & set(keys(e)) or e in due]
+        body = render(shown, new | new_exceptions)
+        if older := len(listed) - len(shown):
+            body += (
+                f"\n\n{older} older {'entry' if older == 1 else 'entries'} still open: the full list comes on Monday."
+            )
         if not silent:
             body += "".join(f"\n\n{error}" for error in errors)
             ok = report.send(notify, APPRISE_URL, title, body, "info")
