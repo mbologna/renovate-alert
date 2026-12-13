@@ -65,7 +65,11 @@ issue on the same forges, Renovate's dashboards left out.
 `NEEDS_YOU=on` sends the entries above as a second message, apart from the
 digest, grouped by forge and repository with each one's reason and age;
 `NEEDS_YOU=only` sends it alone. It goes out when something new appears, and as
-a Monday reminder while the list isn't empty. With `REBASE_RED_PR_HOURS`, a red
+a Monday reminder while the list isn't empty. Only the Monday reminder lists
+every entry; on other days the new ones come in full and the rest as a count
+("2 older entries still open"). A dashboard problem that several repositories
+share is one entry naming them, without Renovate's "⚠️ WARN:" and "See debug
+logs for more information". With `REBASE_RED_PR_HOURS`, a red
 or unmerged Renovate PR first gets one rebase, by ticking Renovate's checkbox.
 
 ## One report

@@ -447,7 +447,7 @@ def test_gitlab_group_namespace(forges, monkeypatch):
     ny.run()
     assert sent[0][1].startswith("GitLab owner/sub/app\n")
     assert "- chore(deps): update python 1\n  manual review" in sent[0][1]
-    assert "- ⚠️ WARN: Base branch does not exist\n  Repository Problem on the Dependency Dashboard" in sent[0][1]
+    assert "- Base branch does not exist\n  Repository Problem on the Dependency Dashboard" in sent[0][1]
 
 
 def test_forgejo_failed_status_and_pagination(forges, monkeypatch):
@@ -672,13 +672,13 @@ def test_a_forge_down_keeps_its_last_list_and_fails_the_run(forges, monkeypatch)
     assert len(sent) == 1
     assert failures == ["Forgejo could not be read (HTTP Error 504: error); its PRs are as of the last check."]
 
-    # Something new on GitHub meanwhile: the message still lists the Forgejo PR, and says why.
+    # Something new on GitHub meanwhile: the message still counts the Forgejo PR, and says why.
     route_github(fake, [github_pr(1, labels=("manual-review",)), github_pr(3, labels=("manual-review",))])
     fake.routes[f"{FJ}/repos/owner/site/pulls?state=open&limit=50&page=1"] = Responses(504, 504)
     ny.run()
     title, body = sent[1]
     assert title == "Renovate: 3 PR(s) need you, 1 new"
-    assert "update traefik 2\n  manual review, open 2 days\n" in body
+    assert "2 older entries still open: the full list comes on Monday." in body
     assert body.endswith("Forgejo could not be read (HTTP Error 504: error); its PRs are as of the last check.")
 
 
@@ -1778,7 +1778,7 @@ def test_github_dashboard_problems_keyed_per_problem(forges, monkeypatch):
     title, body = sent[0]
     assert title == "Renovate: 2 item(s) need you, 2 new"
     assert body.startswith(
-        "GitHub owner/app\n- ⚠️ WARN: Base branch does not exist\n"
+        "GitHub owner/app\n- Base branch does not exist\n"
         "  Repository Problem on the Dependency Dashboard (new)\n  https://github.com/owner/app/issues/1\n"
     )
     assert "Could not determine resolved version" not in body
@@ -1788,10 +1788,9 @@ def test_github_dashboard_problems_keyed_per_problem(forges, monkeypatch):
     ny.run()
     assert len(sent) == 2
     assert "Lock file update failed\n  Repository Problem on the Dependency Dashboard (new)" in sent[1][1]
-    assert (
-        "pillow: no-result`. Files affected: `app/pyproject.toml`\n  Repository Problem on the Dependency Dashboard\n"
-        in sent[1][1]
-    )
+    # The one already sent is counted, not listed again, until Monday.
+    assert "pillow" not in sent[1][1]
+    assert sent[1][1].endswith("1 older entry still open: the full list comes on Monday.")
 
 
 def test_gitlab_dashboard_problems_in_a_user_namespace(forges, monkeypatch):
@@ -1801,7 +1800,7 @@ def test_gitlab_dashboard_problems_in_a_user_namespace(forges, monkeypatch):
     route_gitlab(fake, dashboards=[gitlab_dashboard("owner/app"), other])
     ny.run()
     body = sent[0][1]
-    assert body.startswith("GitLab owner/app\n- ⚠️ WARN: Base branch does not exist\n")
+    assert body.startswith("GitLab owner/app\n- Base branch does not exist\n")
     assert body.count("Repository Problem on the Dependency Dashboard") == 2
 
 
@@ -1855,3 +1854,41 @@ def test_gitlab_held_update_listed_after_pending_days(forges, monkeypatch):
     monkeypatch.setattr(ny, "NOW", TUESDAY + dt.timedelta(days=10))
     ny.run()
     assert "- update foo from 1.1 to 1.2 (minor)\n  pending 10 days on the dashboard" in sent[0][1]
+
+
+def test_the_same_dashboard_problem_on_several_repositories_is_one_entry(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub")
+    warn = (
+        " - ⚠️ WARN: Some upgrade(s) did not have a releaseTimestamp, but as we're running with "
+        "minimumReleaseAgeBehaviour=timestamp-optional, proceeding. See debug logs for more information\n"
+    )
+    body = "## Repository Problems\n\n" + warn
+    route_github(
+        fake,
+        [],
+        dashboards=[dashboard("owner/a", body=body, days=0), dashboard("owner/b", body=body, days=0)],
+    )
+    ny.run()
+    title, text = sent[0]
+    assert title == "Renovate: 2 item(s) need you, 2 new"
+    assert text == (
+        "Dependency Dashboards of 2 repositories (new)\n"
+        "- Some upgrade(s) did not have a releaseTimestamp, but as we're running with "
+        "minimumReleaseAgeBehaviour=timestamp-optional, proceeding.\n"
+        "  GitHub: a, b"
+    )
+
+
+def test_the_monday_reminder_lists_everything(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub")
+    route_github(fake, [github_pr(1, labels=("manual-review",))])
+    ny.run()
+    route_github(fake, [github_pr(1, labels=("manual-review",)), github_pr(2, labels=("manual-review",))])
+    ny.run()
+    assert "update thing 1" not in sent[1][1] and "1 older entry still open" in sent[1][1]
+    monkeypatch.setattr(ny, "NOW", ny.NOW + dt.timedelta(days=6))  # the next Monday
+    ny.run()
+    assert sent[2][0] == "Renovate: 2 PR(s) need you (Monday reminder)"
+    assert "update thing 1" in sent[2][1] and "older" not in sent[2][1]
