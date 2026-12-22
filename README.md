@@ -53,7 +53,8 @@ With `NEEDS_YOU` ([docs/needs-you.md](docs/needs-you.md)) and the upkeep checks
 - GitHub disabled a scheduled workflow for inactivity.
 - A Renovate config holds versions back (`allowedVersions`), listed every fourth Monday.
 - With `MERGED_AGE` ([docs/age-gates.md](docs/age-gates.md)), a Renovate PR merged before its update
-  was as old as the age policy asks (patch 7 days, minor 14, major 30, digests 2 or 7).
+  was as old as the age policy asks (patch 7 days, minor 14, major 30, digests 2 or 7), unless it is
+  labelled `security`: a security fix merged early on purpose.
 - With `AGE_EXCEPTIONS`, a Renovate config rule that shortens or waives the age gate, listed when new
   and every fourth Monday.
 
@@ -185,6 +186,7 @@ Every variable the code reads:
 | **Release ages** ([docs/age-gates.md](docs/age-gates.md)) | | |
 | `MERGED_AGE` | `off` | `on`: list Renovate PRs merged before the age policy |
 | `MERGED_AGE_LOOKBACK_DAYS` | `3` | Days of merged PRs read each run |
+| `SECURITY_LABEL` | `security` | Label of a security fix merged early on purpose; `MERGED_AGE` doesn't list it |
 | `AGE_EXCEPTIONS` | `off` | `on`: list the config rules that shorten or waive the age gate |
 | `AGE_PATCH_DAYS`, `AGE_MINOR_DAYS`, `AGE_MAJOR_DAYS` | `7`, `14`, `30` | The age policy per update type |
 | `AGE_DIGEST_DAYS` | `2` | The policy for a digest of `AGE_DIGEST_DATASOURCES` |
