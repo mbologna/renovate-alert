@@ -54,7 +54,7 @@ def table(*rows):
     return "\n".join(lines + ["", "---", "", "### Configuration"])
 
 
-def merged_pr(number, body, days=1, repo="owner/app"):
+def merged_pr(number, body, days=1, repo="owner/app", labels=()):
     merged = (TUESDAY - dt.timedelta(days=days)).isoformat().replace("+00:00", "Z")
     return {
         "number": number,
@@ -63,6 +63,7 @@ def merged_pr(number, body, days=1, repo="owner/app"):
         "repository_url": f"{GH}/repos/{repo}",
         "pull_request": {"merged_at": merged},
         "body": body,
+        "labels": [{"name": name} for name in labels],
     }
 
 
@@ -380,6 +381,25 @@ def test_merged_age_reads_no_config_when_nothing_is_young(github_only, monkeypat
     assert sent == []
 
 
+def test_merged_age_leaves_out_security_fixes(github_only, monkeypatch):
+    fake, sent = github_only
+    monkeypatch.setattr(ny, "MERGED_AGE", True)
+    body = table(("traefik", "patch", "3.6.1", "3.6.2", released(1) + marker()))
+    fake.routes[merged_search()] = {
+        "total_count": 3,
+        "items": [
+            # Expedited by image-cve-alert: labelled security, its proof in a comment the body doesn't carry.
+            merged_pr(5, body, labels=("automerge", "security")),
+            merged_pr(6, body, labels=("security",)),
+            merged_pr(7, body, labels=("automerge",)),
+        ],
+    }
+    ny.run()
+    assert "pull/7" in sent[0][1]
+    assert "pull/5" not in sent[0][1] and "pull/6" not in sent[0][1]
+    assert sent[0][0] == "Renovate: 1 item(s) need you, 1 new"
+
+
 def test_merged_age_lookback_is_configurable(github_only, monkeypatch):
     fake, sent = github_only
     monkeypatch.setattr(ny, "MERGED_AGE", True)
@@ -409,7 +429,13 @@ def test_merged_age_on_gitlab(forges, monkeypatch):
         "description": young,
     }
     fake.routes[f"{GL}/projects/11/{query}"] = [
-        mr | {"source_branch": "renovate/python-3.x"},
+        mr | {"source_branch": "renovate/python-3.x", "labels": ["automerge"]},
+        mr
+        | {
+            "source_branch": "renovate/syncthing-2.x",
+            "labels": ["automerge", "dependencies", "security"],
+            "web_url": "https://gitlab.example/owner/app/-/merge_requests/5",
+        },
         mr | {"source_branch": "feature/x", "web_url": "https://gitlab.example/owner/app/-/merge_requests/4"},
         mr | {"source_branch": "renovate/old", "merged_at": (TUESDAY - dt.timedelta(days=4)).isoformat()},
     ]

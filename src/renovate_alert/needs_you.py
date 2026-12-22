@@ -52,7 +52,8 @@ MERGED_AGE_LOOKBACK_DAYS before their update was that old (MERGED_AGE), read
 row by row from the PR's update table, and the config rules that shorten or
 waive the gate (AGE_EXCEPTIONS), listed when one is new and every fourth
 Monday; a merged update such a rule allows isn't listed. Both leave out your
-own builds (OWN_NAMES, OWN_DATASOURCES).
+own builds (OWN_NAMES, OWN_DATASOURCES), and MERGED_AGE the PRs labelled
+SECURITY_LABEL: security fixes merged early on purpose.
 """
 
 import base64
@@ -170,6 +171,9 @@ AGE_DIGEST_DATASOURCES = {
 # kept while it is in the window), so a run that fails or is skipped loses
 # nothing as long as the next one comes within this many days.
 MERGED_AGE_LOOKBACK_DAYS = int(os.environ.get("MERGED_AGE_LOOKBACK_DAYS") or 3)
+# A merged PR with this label was a security fix merged early on purpose (image-cve-alert labels the PRs it
+# expedites so), so MERGED_AGE doesn't list it.
+SECURITY_LABEL = os.environ.get("SECURITY_LABEL", "security")
 # Your own builds, which the policy lets through at once: a dependency whose
 # name or package name matches one of OWN_NAMES, and a rule that only matches
 # such names or only OWN_DATASOURCES. OWN_NAMES are Renovate match patterns,
@@ -1380,7 +1384,7 @@ def row_finding(forge, repo, url, row, merged, rules):
 
 def merged_prs():
     """The Renovate PRs merged in the last MERGED_AGE_LOOKBACK_DAYS on the forges configured, as (forge,
-    repository, URL, merge time, body)."""
+    repository, URL, merge time, body, label names)."""
     since = NOW - dt.timedelta(days=MERGED_AGE_LOOKBACK_DAYS)
     found = []
     if GITHUB_TOKEN and GITHUB_OWNER:
@@ -1389,14 +1393,15 @@ def merged_prs():
             merged = (pr.get("pull_request") or {}).get("merged_at")
             if merged and dt.datetime.fromisoformat(merged) >= since:
                 repo = pr["repository_url"].split("/repos/", 1)[1]
-                found.append(("GitHub", repo, pr["html_url"], merged, pr["body"]))
+                labels = {label["name"] for label in pr.get("labels") or []}
+                found.append(("GitHub", repo, pr["html_url"], merged, pr["body"], labels))
     if GITLAB_TOKEN and GITLAB_NAMESPACE:
         stamp = urllib.parse.quote(since.isoformat())
         for mr in gitlab_listing(f"merge_requests?state=merged&updated_after={stamp}"):
             merged = mr.get("merged_at")
             if mr["source_branch"].startswith("renovate/") and merged and dt.datetime.fromisoformat(merged) >= since:
                 repo = mr["references"]["full"].rsplit("!", 1)[0]
-                found.append(("GitLab", repo, mr["web_url"], merged, mr["description"]))
+                found.append(("GitLab", repo, mr["web_url"], merged, mr["description"], set(mr.get("labels") or [])))
     if FORGEJO_TOKEN:
         api, headers = forgejo_api(), {"Authorization": f"token {FORGEJO_TOKEN}"}
         for repo in FORGEJO_REPOS:
@@ -1408,7 +1413,8 @@ def merged_prs():
                     merged = pr.get("merged_at")
                     if pr["head"]["ref"].startswith("renovate/") and merged:
                         if dt.datetime.fromisoformat(merged) >= since:
-                            found.append(("Forgejo", repo, pr["html_url"], merged, pr["body"]))
+                            labels = {label["name"] for label in pr.get("labels") or []}
+                            found.append(("Forgejo", repo, pr["html_url"], merged, pr["body"], labels))
                 # Most recently updated first: a page that is all older than the window ends the read.
                 if len(batch) < 50 or all(dt.datetime.fromisoformat(pr["updated_at"]) < since for pr in batch):
                     break
@@ -1418,7 +1424,8 @@ def merged_prs():
 
 def merged_age():
     """The rows of recently merged Renovate PRs that didn't wait out the age policy, the exceptions of the
-    shared presets and the repository's own config left out (MERGED_AGE)."""
+    shared presets and the repository's own config left out (MERGED_AGE), and the PRs labelled
+    SECURITY_LABEL: security fixes merged early on purpose."""
     cache = {}
 
     def rules_for(forge, repo):
@@ -1439,7 +1446,9 @@ def merged_age():
         return rules
 
     items = []
-    for forge, repo, url, merged_at, body in merged_prs():
+    for forge, repo, url, merged_at, body, labels in merged_prs():
+        if SECURITY_LABEL in labels:
+            continue
         merged = dt.datetime.fromisoformat(merged_at).astimezone(dt.UTC).date()
         for row in table_rows(body):
             if found := row_finding(forge, repo, url, row, merged, rules_for(forge, repo)):

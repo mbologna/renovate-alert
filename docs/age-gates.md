@@ -79,6 +79,11 @@ across them) and `/regex/flags`, `!` negating; every one of those the rule
 sets must match. Its other matchers (files, current value, JSONata) are not
 tested. The configs are read only when a row is young.
 
+A PR labelled `SECURITY_LABEL` (default `security`) is not listed at all: it
+is a security fix merged before the gate on purpose. image-cve-alert labels
+each Renovate PR it expedites so, and puts its proof ("Expedited by
+image-cve-alert on ...") in a comment, which the PR body doesn't carry.
+
 A finding is sent once: its key stays in the state while the PR is in the
 window, so a run that fails or is skipped loses nothing as long as the next
 comes within it. PRs merged earlier aren't read.
