@@ -1773,6 +1773,7 @@ def test_dashboard_problems_reads_bullets_and_lookup_warnings():
 def test_github_dashboard_problems_keyed_per_problem(forges, monkeypatch):
     fake, sent = forges
     only(monkeypatch, "GitHub")
+    monkeypatch.setattr(ny, "DASHBOARD_WARNING_HOURS", 0)  # the failed lookup at once, as the other problems
     route_github(fake, [], dashboards=[dashboard("owner/app", body=PROBLEMS_BODY, days=0)])
     ny.run()
     title, body = sent[0]
@@ -1796,12 +1797,60 @@ def test_github_dashboard_problems_keyed_per_problem(forges, monkeypatch):
 def test_gitlab_dashboard_problems_in_a_user_namespace(forges, monkeypatch):
     fake, sent = forges
     only(monkeypatch, "GitLab")
+    monkeypatch.setattr(ny, "DASHBOARD_WARNING_HOURS", 0)
     other = gitlab_dashboard("owner/app", title="Some other issue")  # the search also finds this
     route_gitlab(fake, dashboards=[gitlab_dashboard("owner/app"), other])
     ny.run()
     body = sent[0][1]
     assert body.startswith("GitLab owner/app\n- Base branch does not exist\n")
     assert body.count("Repository Problem on the Dependency Dashboard") == 2
+
+
+LOOKUP = "Renovate failed to look up the following dependencies: `Failed to look up pypi package pillow: no-result`."
+LOOKUP_KEY = f"https://github.com/owner/app/issues/1 {LOOKUP} Files affected: `app/pyproject.toml`"
+
+
+def test_problem_entries_time_only_failed_lookups():
+    found = ny.problem_entries(
+        "GitHub", "owner/app", "u", PROBLEMS_BODY + "\n## Repository Problems\n - WARN: Package lookup failures\n"
+    )
+    assert [("_lookup" in e, e["title"][:30]) for e in found] == [
+        (False, "⚠️ WARN: Base branch does not "),
+        (True, "Renovate failed to look up the"),
+        (True, "WARN: Package lookup failures"),
+    ]
+
+
+def test_github_failed_lookup_listed_after_dashboard_warning_hours(forges, monkeypatch):
+    fake, sent = forges
+    only(monkeypatch, "GitHub")
+    route_github(fake, [], dashboards=[dashboard("owner/app", body=PROBLEMS_BODY, days=0)])
+    # First sighting: the other problem goes out at once, the lookup waits (the next run often clears it).
+    ny.run()
+    assert sent[0][0] == "Renovate: 1 item(s) need you, 1 new"
+    assert "pillow" not in sent[0][1]
+    assert json.load(open(ny.STATE))["lookup_seen"] == {"GitHub": {LOOKUP_KEY: TUESDAY.isoformat()}}
+    # 23 hours on: still waiting.
+    monkeypatch.setattr(ny, "NOW", TUESDAY + dt.timedelta(hours=23))
+    ny.run()
+    assert len(sent) == 1
+    # 24 hours on and still there: listed, as new.
+    monkeypatch.setattr(ny, "NOW", TUESDAY + dt.timedelta(hours=24))
+    ny.run()
+    assert sent[1][0] == "Renovate: 2 item(s) need you, 1 new"
+    assert "pillow" in sent[1][1] and "Repository Problem on the Dependency Dashboard (new)" in sent[1][1]
+    # It clears: it leaves the state, so a recurrence waits its 24 hours again.
+    route_github(fake, [], dashboards=[dashboard("owner/app", body=QUIET_BODY, days=0)])
+    ny.run()
+    assert json.load(open(ny.STATE))["lookup_seen"] == {"GitHub": {}}
+    route_github(fake, [], dashboards=[dashboard("owner/app", body=PROBLEMS_BODY, days=0)])
+    monkeypatch.setattr(ny, "NOW", TUESDAY + dt.timedelta(hours=30))
+    count = len(sent)
+    ny.run()
+    assert all("pillow" not in body for _, body in sent[count:])
+    assert (
+        json.load(open(ny.STATE))["lookup_seen"]["GitHub"][LOOKUP_KEY] == (TUESDAY + dt.timedelta(hours=30)).isoformat()
+    )
 
 
 PENDING_BODY = """This issue lists Renovate updates and detected dependencies.

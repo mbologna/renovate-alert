@@ -11,8 +11,10 @@ something keeps it from merging that no failed check shows. On GitHub it
 also lists a repository whose Dependency Dashboard still has updates awaiting
 their schedule after DASHBOARD_STALE_DAYS without a change: the Renovate app
 has not visited it for a whole schedule window. On GitHub and GitLab each
-Repository Problem on a Dependency Dashboard is listed too, a failed lookup
-included, and so is an update that has sat in its Pending Status Checks for
+Repository Problem on a Dependency Dashboard is listed too, and so is a
+failed lookup once the dashboard has shown it for DASHBOARD_WARNING_HOURS
+(default 24): the registries sometimes miss a run and the next run clears it.
+So is an update that has sat in its Pending Status Checks for
 PENDING_DAYS. With OPEN_PR_DAYS set, the
 PRs that aren't Renovate's join the list once they are that many days old.
 
@@ -107,6 +109,10 @@ REVIEWER = os.environ.get("NEEDS_YOU_REVIEWER", "")
 # listed as not merged, gets Renovate's rebase checkbox ticked, once per PR.
 # 0: off.
 REBASE_RED_PR_HOURS = int(os.environ.get("REBASE_RED_PR_HOURS") or 0)
+# A failed lookup on a Dependency Dashboard is listed once the dashboard has
+# shown it this many hours: a registry that misses one run (a timeout, a rate
+# limit) is looked up again on the next, which clears the warning. 0: at once.
+DASHBOARD_WARNING_HOURS = int(os.environ.get("DASHBOARD_WARNING_HOURS") or 24)
 
 
 def switch(name):
@@ -247,6 +253,11 @@ WARNING_BLOCK = re.compile(r"^>\s*(\[!WARNING\]|⚠️?\s*\*\*Warning\*\*)\s*$")
 # review, and the shared preset's CI rejects new waivers, so one showing up
 # is a rule to fix.
 HARMLESS_PROBLEMS = ("Could not determine resolved version after updating package file",)
+# A dashboard problem that is a failed lookup: the warning block ("Renovate
+# failed to look up the following dependencies") or the Repository Problem
+# Renovate logs with it ("Package lookup failures"). These wait for
+# DASHBOARD_WARNING_HOURS; the other problems are listed at once.
+LOOKUP_PROBLEM = re.compile(r"look(?:ed)?[ -]?up", re.IGNORECASE)
 # A dashboard item: an unchecked box naming a renovate/ branch.
 ITEM = re.compile(r"^ - \[ \] <!-- [\w-]+=(?P<branch>[^ ]+) -->\[?(?P<title>.*?)(\]\(pulls/\d+\))?$")
 # An update in a dashboard's Pending Status Checks this many days is listed:
@@ -479,11 +490,16 @@ def dashboard_problems(body):
 
 
 def problem_entries(forge, repo, url, body):
-    """One entry per problem on a dashboard, keyed by the problem, so one appearing never re-sends the others."""
-    return [
-        entry(forge, repo, problem, url, [f"{DASHBOARD_PROBLEM}: {problem}"], DASHBOARD_STATUS)
-        for problem in dashboard_problems(body)
-    ]
+    """One entry per problem on a dashboard, keyed by the problem, so one appearing never re-sends the others.
+
+    A failed lookup carries the key run() times it by (held_long), so it is
+    listed only once it has stayed DASHBOARD_WARNING_HOURS.
+    """
+    out = []
+    for problem in dashboard_problems(body):
+        e = entry(forge, repo, problem, url, [f"{DASHBOARD_PROBLEM}: {problem}"], DASHBOARD_STATUS)
+        out.append(e | {"_lookup": f"{url} {problem}"} if LOOKUP_PROBLEM.search(problem) else e)
+    return out
 
 
 def github_dashboards(headers):
@@ -1673,25 +1689,41 @@ def holds_due(state):
     return due_every_fourth_monday(state, "holds")
 
 
-def held_long(name, found, state):
-    """found, with each held update (a pending_entries candidate) kept only once it has waited PENDING_DAYS.
+def first_seen(state, kind, name, keys):
+    """When each of keys was first seen, from state[kind][name], which then holds only these keys.
 
-    Its first sighting is kept per forge in state["pending_seen"]; an update
-    that leaves the dashboard leaves the state too.
+    A key that leaves the dashboard leaves the state too, so one that comes
+    back starts again from its new sighting.
     """
-    seen = state.setdefault("pending_seen", {})
-    before, now_seen, out = seen.get(name, {}), {}, []
-    for entry in found:
-        key = entry.pop("_pending", None)
-        if key is None:
-            out.append(entry)
-            continue
-        now_seen[key] = first = before.get(key, NOW.isoformat())
-        days = days_since(first)
-        if days >= PENDING_DAYS:
-            out.append(entry | {"status": f"pending {days} days on the dashboard (no release date, or stuck)"})
+    seen = state.setdefault(kind, {})
+    before = seen.get(name, {})
+    now_seen = {key: before.get(key, NOW.isoformat()) for key in keys}
     if now_seen or name in seen:
         seen[name] = now_seen
+    return now_seen
+
+
+def held_long(name, found, state):
+    """found, with each held update (a pending_entries candidate) kept only once it has waited PENDING_DAYS,
+    and each failed lookup (problem_entries) once the dashboard has shown it for DASHBOARD_WARNING_HOURS.
+
+    Their first sightings are kept per forge in state["pending_seen"] and
+    state["lookup_seen"].
+    """
+    pending = first_seen(state, "pending_seen", name, [e["_pending"] for e in found if "_pending" in e])
+    lookups = first_seen(state, "lookup_seen", name, [e["_lookup"] for e in found if "_lookup" in e])
+    out = []
+    for entry in found:
+        key, lookup = entry.pop("_pending", None), entry.pop("_lookup", None)
+        if key is not None:
+            days = days_since(pending[key])
+            if days >= PENDING_DAYS:
+                out.append(entry | {"status": f"pending {days} days on the dashboard (no release date, or stuck)"})
+        elif lookup is not None:
+            if hours_since(lookups[lookup]) >= DASHBOARD_WARNING_HOURS:
+                out.append(entry)
+        else:
+            out.append(entry)
     return out
 
 

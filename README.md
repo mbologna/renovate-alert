@@ -42,7 +42,8 @@ With `NEEDS_YOU` ([docs/needs-you.md](docs/needs-you.md)) and the upkeep checks
 - A Renovate PR is held for manual review, or its CI has been red for `RED_PR_HOURS`.
 - A Renovate automerge PR on GitHub or GitLab has stayed open longer than `STUCK_AUTOMERGE_DAYS`.
 - A Renovate PR's automerge is off because a matching PR was merged before (Renovate's merged-PR guard): listed at once.
-- A Dependency Dashboard on GitHub or GitLab lists a Repository Problem or a failed lookup.
+- A Dependency Dashboard on GitHub or GitLab lists a Repository Problem, or a failed lookup for
+  `DASHBOARD_WARNING_HOURS` (a registry that misses one run is looked up again on the next).
 - An update has sat in a GitHub or GitLab dashboard's Pending Status Checks for `PENDING_DAYS`:
   held for lack of a release date, or stuck (the hosted Renovate app leaves no run logs to read).
 - With `OPEN_PR_DAYS`, a PR that isn't Renovate's has been open that long.
@@ -155,6 +156,7 @@ Every variable the code reads:
 | `STUCK_AUTOMERGE_DAYS` | `8` | Days a GitHub or GitLab automerge PR may stay open; `0`: off |
 | `OPEN_PR_DAYS` | `0` | Days a PR that isn't Renovate's may stay open before it is listed; `0`: off |
 | `RED_PR_HOURS` | `24` | Hours a Renovate PR's CI must stay red before it is listed; `0`: at once |
+| `DASHBOARD_WARNING_HOURS` | `24` | Hours a GitHub or GitLab dashboard must show a failed lookup (the "failed to look up" warning, or the "Package lookup failures" Repository Problem) before it is listed; one that clears and comes back starts again; `0`: at once |
 | `NEEDS_YOU_INFO_URL` | (unset) | Where the entries that aren't problems go, silently (manual review, others' PRs, version holds); unset: the one message |
 | `NEEDS_YOU_REVIEWER` | (unset) | Login asked to review each PR newly listed as a problem |
 | `REBASE_RED_PR_HOURS` | `0` | Hours a Renovate PR's CI must stay red (or an automerge PR stay unmerged, as listed) before its rebase checkbox is ticked, once per PR; `0`: off |
