@@ -120,3 +120,25 @@ away leaves the state, so it counts as new if it comes back.
 
 The configs are read once a run and shared with the version holds and the
 merged PRs.
+
+## Manual review rules (MANUAL_REVIEW_RULES)
+
+For a policy where every update automerges once it has passed its age gate and
+CI, lists every place in the same configs that sends updates to a person
+instead:
+
+- `automerge: false`;
+- `MANUAL_REVIEW_LABEL` (`manual-review`) in `labels` or `addLabels`;
+- `reviewers`;
+- `dependencyDashboardApproval`.
+
+The top level, each top-level object (`major`, `vulnerabilityAlerts`,
+`lockFileMaintenance`, ...) and each enabled `packageRules` entry are checked,
+your own builds' rules included. A CI check of the same rule covers only the
+repository that runs it; this covers every repository with a Dependency
+Dashboard. Each entry has the rule's description: "custom.kodi-release:
+automerge false, manual-review label".
+
+They are listed with the age gate exceptions, on the same schedule: all of
+them when one is new, then every fourth Monday. A rule the owner keeps on
+purpose stays listed every four weeks, so it gets looked at again.

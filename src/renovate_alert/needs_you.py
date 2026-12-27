@@ -53,7 +53,9 @@ digest 2, a GitHub Action digest 7): the Renovate PRs merged in the last
 MERGED_AGE_LOOKBACK_DAYS before their update was that old (MERGED_AGE), read
 row by row from the PR's update table, and the config rules that shorten or
 waive the gate (AGE_EXCEPTIONS), listed when one is new and every fourth
-Monday; a merged update such a rule allows isn't listed. Both leave out your
+Monday; a merged update such a rule allows isn't listed. MANUAL_REVIEW_RULES
+lists, the same way, the config rules that send updates to a person: automerge
+off, MANUAL_REVIEW_LABEL, reviewers or dashboard approval. Both leave out your
 own builds (OWN_NAMES, OWN_DATASOURCES), and MERGED_AGE the PRs labelled
 SECURITY_LABEL: security fixes merged early on purpose.
 """
@@ -161,6 +163,11 @@ HOLDS_EVERY_DAYS = 28
 # minimumReleaseAge is shorter than the policy, or that waives the gate.
 MERGED_AGE = switch("MERGED_AGE")
 AGE_EXCEPTIONS = switch("AGE_EXCEPTIONS")
+# A Renovate config rule that sends updates to a person (automerge off,
+# MANUAL_REVIEW_LABEL, reviewers, dashboard approval), listed with the age gate
+# exceptions: the CI checks of a policy without manual reviews cover only the
+# repositories that run them.
+MANUAL_REVIEW_RULES = switch("MANUAL_REVIEW_RULES")
 AGE_POLICY_DAYS = {
     "patch": float(os.environ.get("AGE_PATCH_DAYS") or 7),
     "minor": float(os.environ.get("AGE_MINOR_DAYS") or 14),
@@ -286,8 +293,11 @@ AGE_UNCHECKED = "release age unchecked"
 INFO_REASONS = {MANUAL_REVIEW, NOT_MERGED, AGE_UNCHECKED}
 # The key reason of a rule that shortens or waives the age gate; the rule follows.
 AGE_EXCEPTION = "age gate exception"
-# The reader name of the age gate exceptions: listed when one is new, and every fourth Monday.
-EXCEPTIONS = "Age gate exceptions"
+# The key reason of a rule that sends updates to a person; the rule follows.
+REVIEW_EXCEPTION = "manual review rule"
+# The reader name of the config exceptions (age gate, manual review): listed when one is new, and every fourth
+# Monday.
+EXCEPTIONS = "Config exceptions"
 # The reader name of the version holds, which are listed every fourth Monday only.
 HOLDS = "Version holds"
 # Renovate's rebase checkbox in a PR body, as it writes it and once ticked.
@@ -1019,7 +1029,7 @@ def description(rule):
 
 def version_holds():
     """The version holds of every Renovate config (renovate_configs), or of HOLDS_FILE in HOLDS_REPO alone when
-    that is set. A config that can't be read is skipped here; AGE_EXCEPTIONS lists it."""
+    that is set. A config that can't be read is skipped here; AGE_EXCEPTIONS and MANUAL_REVIEW_RULES list it."""
     if HOLDS_REPO:
         text, url = config_file()
         return holds_in(json.loads(text), FORGE_NAMES[HOLDS_FORGE], f"{HOLDS_REPO} {HOLDS_FILE}", url)
@@ -1291,9 +1301,39 @@ def rule_name(n, rule):
     return ", ".join(as_list(names)) if names else f"packageRules[{n}]"
 
 
-def age_exceptions():
-    """Every rule of every Renovate config (renovate_configs) that shortens or waives the age gate, and every
-    config that couldn't be read."""
+def person_asks(rule):
+    """What a Renovate config rule, the top level or a top-level object asks of a person, as a list."""
+    asks = []
+    if rule.get("automerge") is False:
+        asks.append("automerge false")
+    if MANUAL_REVIEW_LABEL in as_list(rule.get("labels")) + as_list(rule.get("addLabels")):
+        asks.append(f"{MANUAL_REVIEW_LABEL} label")
+    if rule.get("reviewers"):
+        asks.append("reviewers")
+    if rule.get("dependencyDashboardApproval"):
+        asks.append("dashboard approval")
+    return asks
+
+
+def review_rules(config):
+    """The top level, the top-level objects (major, vulnerabilityAlerts, ...) and the packageRules entries of a
+    Renovate config that send updates to a person: (name, rule, asks). Disabled rules are left out."""
+    found = []
+    if asks := person_asks(config):
+        found.append(("all packages (top level)", config, asks))
+    for key, value in config.items():
+        if isinstance(value, dict) and (asks := person_asks(value)):
+            found.append((key, value, asks))
+    for n, rule in enumerate(config.get("packageRules", [])):
+        if rule.get("enabled") is not False and (asks := person_asks(rule)):
+            found.append((rule_name(n, rule), rule, asks))
+    return found
+
+
+def config_exceptions():
+    """Every rule of every Renovate config (renovate_configs) that shortens or waives the age gate
+    (AGE_EXCEPTIONS) or sends updates to a person (MANUAL_REVIEW_RULES), and every config that couldn't be
+    read."""
     items = []
     for found in renovate_configs():
         forge, url = found["forge"], found["url"]
@@ -1302,7 +1342,11 @@ def age_exceptions():
             reason = f"{AGE_EXCEPTION}: unread {group}"
             items.append(entry(forge, group, "Renovate config not read", url, [reason], found["problem"]))
             continue
-        for n, rule, short, waived in exception_rules(found["config"]):
+        for name, rule, asks in review_rules(found["config"]) if MANUAL_REVIEW_RULES else []:
+            title = f"{name}: {', '.join(asks)}"
+            status = "updates wait for a person"
+            items.append(entry(forge, group, title, url, [f"{REVIEW_EXCEPTION}: {title}"], status, description(rule)))
+        for n, rule, short, waived in exception_rules(found["config"]) if AGE_EXCEPTIONS else []:
             name = rule_name(n, rule)
             if short:
                 policy = ", ".join(f"{days_text(days)} for {kind}" for kind, days in short)
@@ -1519,10 +1563,10 @@ def checks():
         if HOLDS_REPO and not token:
             sys.exit(f"HOLDS_REPO needs {HOLDS_FORGE.upper()}_TOKEN.")
         found.append((HOLDS, version_holds, "holds"))
-    if CONFIG_PRESETS and not GITHUB_TOKEN and (VERSION_HOLDS or AGE_EXCEPTIONS or MERGED_AGE):
+    if CONFIG_PRESETS and not GITHUB_TOKEN and (VERSION_HOLDS or AGE_EXCEPTIONS or MANUAL_REVIEW_RULES or MERGED_AGE):
         sys.exit("CONFIG_PRESETS are read from GitHub: they need GITHUB_TOKEN.")
-    if AGE_EXCEPTIONS:
-        found.append((EXCEPTIONS, age_exceptions, "exceptions"))
+    if AGE_EXCEPTIONS or MANUAL_REVIEW_RULES:
+        found.append((EXCEPTIONS, config_exceptions, "exceptions"))
     if MERGED_AGE:
         found.append(("Merged release ages", merged_age, "entries"))
     return found
@@ -1768,7 +1812,7 @@ def run():
     # listed only on the days they are due.
     holds = read.get(HOLDS, [])
     holds_today = bool(holds) and holds_due(state)
-    # The age gate exceptions are problems, but lasting ones: listed (all of
+    # The config exceptions are problems, but lasting ones: listed (all of
     # them) when one is new, and otherwise every fourth Monday like the holds.
     exceptions = read.get(EXCEPTIONS, [])
     exception_keys = {key for entry in exceptions for key in keys(entry)}
@@ -1814,7 +1858,7 @@ def run():
         elif reminder and part:
             why = " (Monday reminder)"
         elif exceptions_here and not holds_here:
-            why = " (age gate exception reminder)"
+            why = " (config exception reminder)"
         else:
             why = " (version hold reminder)"
         title = f"Renovate: {len(listed)} {what} {phrase}{why}"
@@ -1854,7 +1898,7 @@ def run():
     if any_sent:
         state["last_sent"] = today
     holds_found = (f"Version hold: {e['title']}" for e in holds)
-    exceptions_found = (f"Age gate exception: {e['repo']}: {e['title']}" for e in exceptions)
+    exceptions_found = (f"Config exception: {e['repo']}: {e['title']}" for e in exceptions)
     urls = (e["url"] for e in items)
     print(
         f"{len(items)} {'PR(s)' if all('updated' not in e and 'status' not in e for e in items) else 'item(s)'} "

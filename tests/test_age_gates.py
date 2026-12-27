@@ -521,7 +521,7 @@ def test_age_exceptions_new_then_every_fourth_monday(github_only, monkeypatch):
     ny.run()
     ny.run()
     assert len(sent) == 2
-    assert sent[1][0] == "Renovate: 1 item(s) need you (age gate exception reminder)"
+    assert sent[1][0] == "Renovate: 1 item(s) need you (config exception reminder)"
     # A new rule: all of them again, the new one flagged.
     app["packageRules"].append({"matchPackageNames": ["tailscale-operator"], "minimumReleaseAge": "3 days"})
     fake.routes[APP_CONFIG] = contents(app)
@@ -630,7 +630,7 @@ def test_configs_unreadable_keep_the_last_read(github_only, monkeypatch):
     at(monkeypatch, TUESDAY.date() + dt.timedelta(days=1))
     failures = ny.run()
     assert failures == [
-        "Age gate exceptions could not be read (HTTP Error 500: error); its exceptions are as of the last check."
+        "Config exceptions could not be read (HTTP Error 500: error); its exceptions are as of the last check."
     ]
     assert len(sent) == 1
 
@@ -734,3 +734,85 @@ def test_own_rule_with_own_names(monkeypatch):
     )
     assert not ny.own_rule({"matchPackageNames": ["**/mbologna/**"]})  # loose: matches other people's names
     assert not ny.own_rule({"matchSourceUrls": ["https://github.com/mbologna/**"]})  # a source URL alone
+
+
+@pytest.mark.parametrize(
+    ("rule", "asks"),
+    [
+        ({"automerge": False}, ["automerge false"]),
+        ({"labels": ["dependencies", "manual-review"]}, ["manual-review label"]),
+        ({"addLabels": "manual-review"}, ["manual-review label"]),
+        ({"reviewers": ["owner"]}, ["reviewers"]),
+        ({"dependencyDashboardApproval": True}, ["dashboard approval"]),
+        ({"automerge": False, "labels": ["manual-review"]}, ["automerge false", "manual-review label"]),
+        ({"automerge": True, "labels": ["automerge"], "reviewers": []}, []),
+    ],
+)
+def test_person_asks(rule, asks):
+    assert ny.person_asks(rule) == asks
+
+
+def test_review_rules_cover_top_level_objects_and_rules_not_disabled_ones():
+    config = {
+        "automerge": False,
+        "major": {"dependencyDashboardApproval": True},
+        "packageRules": [
+            {"matchDatasources": ["custom.kodi-release"], "automerge": False},
+            {"matchPackageNames": ["x"], "automerge": False, "enabled": False},
+            {"matchPackageNames": ["y"], "automerge": True},
+        ],
+    }
+    assert [(name, asks) for name, _, asks in ny.review_rules(config)] == [
+        ("all packages (top level)", ["automerge false"]),
+        ("major", ["dashboard approval"]),
+        ("custom.kodi-release", ["automerge false"]),
+    ]
+
+
+def test_manual_review_rules_listed_with_the_exceptions(forges, monkeypatch):
+    fake, sent = forges
+    monkeypatch.setattr(ny, "MANUAL_REVIEW_RULES", True)
+    only(monkeypatch, "GitLab")
+    route_gitlab(fake)
+    fake.routes[f"{GL}/groups/owner/issues?state=opened&in=title&search=Dependency%20Dashboard&per_page=100&page=1"] = [
+        {"title": ny.DASHBOARD_TITLE, "references": {"full": "owner/infra#1"}}
+    ]
+    rule = {
+        "description": "Kodi itself: a merge reinstalls Kodi everywhere.",
+        "matchDatasources": ["custom.kodi-release"],
+        "automerge": False,
+        "labels": ["dependencies", "manual-review"],
+        # an age gate exception, not listed: AGE_EXCEPTIONS is off
+        "minimumReleaseAge": "0 days",
+    }
+    fake.routes[f"{GL}/projects/owner%2Finfra/repository/files/renovate.json?ref=HEAD"] = contents(
+        {"packageRules": [rule]}
+    )
+    assert ny.run() == []
+    title, text = sent[0]
+    assert title == "Renovate: 1 item(s) need you, 1 new"
+    assert text == (
+        "GitLab owner/infra renovate.json\n"
+        "- custom.kodi-release: automerge false, manual-review label\n"
+        "  updates wait for a person (new)\n"
+        "  Kodi itself: a merge reinstalls Kodi everywhere.\n"
+        "  https://gitlab.example/owner/infra/-/blob/HEAD/renovate.json"
+    )
+    at(monkeypatch, TUESDAY.date() + dt.timedelta(days=1))
+    ny.run()
+    assert len(sent) == 1  # lasting: not again until it is new or four weeks on
+
+
+def test_manual_review_rules_and_age_exceptions_together(github_only, monkeypatch):
+    fake, sent = github_only
+    monkeypatch.setattr(ny, "AGE_EXCEPTIONS", True)
+    monkeypatch.setattr(ny, "MANUAL_REVIEW_RULES", True)
+    rules = [
+        {"matchPackageNames": ["x"], "minimumReleaseAge": "1 day"},
+        {"matchPackageNames": ["y"], "reviewers": ["owner"]},
+    ]
+    fake.routes[APP_CONFIG] = contents({"packageRules": rules})
+    ny.run()
+    assert sent[0][0] == "Renovate: 2 item(s) need you, 2 new"
+    assert "- y: reviewers\n  updates wait for a person (new)" in sent[0][1]
+    assert "- x: minimumReleaseAge 1 day" in sent[0][1]
