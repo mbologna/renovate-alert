@@ -76,14 +76,17 @@ def notify(urls, title, body, type_="info"):
     urls holds one Apprise API URL or several separated by whitespace. Each is
     its own apprise priority group, so they are tried in order: the first that
     delivers wins, and each is retried once before the next. No URL returns
-    False. The body goes out without a format, as plain text. apprise logs
-    failures; it never raises."""
+    False. The body is declared plain text, so the Apprise server escapes it
+    for targets that parse HTML or Markdown (Telegram rejects a bare "<"
+    otherwise). apprise logs failures; it never raises."""
     notifier = apprise.Apprise()
     for priority, url in enumerate(urls.split(), start=1):
         notifier.add(apprise_api_url(url), tag=f"{priority}:alert")
     if not len(notifier):
         return False
-    return bool(notifier.notify(title=title, body=body, notify_type=type_, tag="alert"))
+    return bool(
+        notifier.notify(title=title, body=body, notify_type=type_, tag="alert", body_format=apprise.NotifyFormat.TEXT)
+    )
 
 
 def clock(spec):
@@ -273,8 +276,9 @@ def failing_since(status, results):
 
 def post_silent(urls, title, body):
     """POST one message with Apprise's tag `info` (a silent notification) to the
-    first URL that takes it; notify() has no tag."""
-    data = json.dumps({"title": title, "body": body, "type": "success", "tag": "info"}).encode()
+    first URL that takes it; notify() has no tag. Declared plain text, as in
+    notify()."""
+    data = json.dumps({"title": title, "body": body, "type": "success", "tag": "info", "format": "text"}).encode()
     for url in urls.split():
         request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
         try:

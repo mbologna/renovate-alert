@@ -381,11 +381,15 @@ def stub(monkeypatch):
         server.close()
 
 
-def test_notify_posts_plain_json_to_the_key(stub):
-    """No format: Apprise API passes the body on as plain text."""
+def test_notify_posts_the_body_as_declared_text_to_the_key(stub):
+    """Declared text, so the Apprise server escapes it for Telegram's HTML;
+    with no format it passed "allowedVersions <42" on raw, and Telegram
+    refused the message (424)."""
     ok = stub(200)
-    assert rpt.notify(ok.url, "T", "B", "warning")
-    assert ok.calls == [("/notify/alerts", "application/json", {"title": "T", "body": "B", "type": "warning"})]
+    assert rpt.notify(ok.url, "T", "a <42", "warning")
+    assert ok.calls == [
+        ("/notify/alerts", "application/json", {"title": "T", "body": "a <42", "type": "warning", "format": "text"})
+    ]
 
 
 def test_notify_retries_a_failing_url_once_then_the_next_delivers(stub):
@@ -444,7 +448,7 @@ def test_post_silent_sends_the_info_tag_and_fails_over(monkeypatch):
     monkeypatch.setattr(rpt.urllib.request, "urlopen", urlopen)
     assert rpt.post_silent("http://first.example/notify/a http://second.example/notify/a", "T", "B")
     assert [u for u, _ in posted] == ["http://first.example/notify/a", "http://second.example/notify/a"]
-    assert posted[1][1] == {"title": "T", "body": "B", "type": "success", "tag": "info"}
+    assert posted[1][1] == {"title": "T", "body": "B", "type": "success", "tag": "info", "format": "text"}
 
 
 def test_post_silent_reports_failure(monkeypatch):
