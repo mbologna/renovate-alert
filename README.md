@@ -60,6 +60,8 @@ With `NEEDS_YOU` ([docs/needs-you.md](docs/needs-you.md)) and the upkeep checks
   and every fourth Monday.
 - With `MANUAL_REVIEW_RULES`, a Renovate config rule that sends updates to a person (automerge off,
   the manual-review label, reviewers, dashboard approval), listed the same way.
+  The rules named in `ACCEPTED_EXCEPTIONS`, kept on purpose, go in the silent message of
+  `NEEDS_YOU_INFO_URL` instead of the problems'.
 
 With `OPEN_ISSUES` ([docs/open-issues.md](docs/open-issues.md)), a weekly reminder of every open
 issue on the same forges, Renovate's dashboards left out.
@@ -193,6 +195,7 @@ Every variable the code reads:
 | `SECURITY_LABEL` | `security` | Label of a security fix merged early on purpose; `MERGED_AGE` doesn't list it |
 | `AGE_EXCEPTIONS` | `off` | `on`: list the config rules that shorten or waive the age gate |
 | `MANUAL_REVIEW_RULES` | `off` | `on`: list the config rules that send updates to a person, with the age gate exceptions |
+| `ACCEPTED_EXCEPTIONS` | | `owner/repo:rule` references, comma-separated: exceptions kept on purpose, listed in the silent `NEEDS_YOU_INFO_URL` message |
 | `AGE_PATCH_DAYS`, `AGE_MINOR_DAYS`, `AGE_MAJOR_DAYS` | `7`, `14`, `30` | The age policy per update type |
 | `AGE_DIGEST_DAYS` | `2` | The policy for a digest of `AGE_DIGEST_DATASOURCES` |
 | `AGE_DIGEST_DATASOURCES` | `docker` | Datasources whose digests (image rebuilds) the digest policy covers, comma-separated |

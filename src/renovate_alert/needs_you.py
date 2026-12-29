@@ -57,7 +57,9 @@ Monday; a merged update such a rule allows isn't listed. MANUAL_REVIEW_RULES
 lists, the same way, the config rules that send updates to a person: automerge
 off, MANUAL_REVIEW_LABEL, reviewers or dashboard approval. Both leave out your
 own builds (OWN_NAMES, OWN_DATASOURCES), and MERGED_AGE the PRs labelled
-SECURITY_LABEL: security fixes merged early on purpose.
+SECURITY_LABEL: security fixes merged early on purpose. The rules
+ACCEPTED_EXCEPTIONS names, kept on purpose, go in NEEDS_YOU_INFO_URL's silent
+message instead of the problems'.
 """
 
 import base64
@@ -168,6 +170,19 @@ AGE_EXCEPTIONS = switch("AGE_EXCEPTIONS")
 # exceptions: the CI checks of a policy without manual reviews cover only the
 # repositories that run them.
 MANUAL_REVIEW_RULES = switch("MANUAL_REVIEW_RULES")
+
+
+# The config exceptions the owner keeps on purpose, comma-separated
+# owner/repo:rule references, a rule named as the list names it (any one of its
+# names). Listed on the same schedule, but with NEEDS_YOU_INFO_URL set in its
+# silent message instead of the problems', so an accepted rule doesn't page.
+def accepted_refs(text):
+    """ACCEPTED_EXCEPTIONS' owner/repo:rule references as (repo, rule) pairs; one without both halves is skipped."""
+    pairs = (ref.partition(":") for ref in text.split(","))
+    return {(repo.strip(), name.strip()) for repo, sep, name in pairs if sep and repo.strip() and name.strip()}
+
+
+ACCEPTED_EXCEPTIONS = accepted_refs(os.environ.get("ACCEPTED_EXCEPTIONS", ""))
 AGE_POLICY_DAYS = {
     "patch": float(os.environ.get("AGE_PATCH_DAYS") or 7),
     "minor": float(os.environ.get("AGE_MINOR_DAYS") or 14),
@@ -1330,6 +1345,18 @@ def review_rules(config):
     return found
 
 
+def accepted(repo, name):
+    """Whether the owner keeps the rule named name in repo's config on purpose (ACCEPTED_EXCEPTIONS)."""
+    return any((repo, part) in ACCEPTED_EXCEPTIONS for part in name.split(", "))
+
+
+def exception_entry(forge, repo, group, url, name, title, reason, status, rule):
+    """A config exception's entry; an accepted one (ACCEPTED_EXCEPTIONS) says so and is marked."""
+    if accepted(repo, name):
+        return entry(forge, group, title, url, [reason], f"{status}, accepted", description(rule)) | {"accepted": True}
+    return entry(forge, group, title, url, [reason], status, description(rule))
+
+
 def config_exceptions():
     """Every rule of every Renovate config (renovate_configs) that shortens or waives the age gate
     (AGE_EXCEPTIONS) or sends updates to a person (MANUAL_REVIEW_RULES), and every config that couldn't be
@@ -1345,18 +1372,21 @@ def config_exceptions():
         for name, rule, asks in review_rules(found["config"]) if MANUAL_REVIEW_RULES else []:
             title = f"{name}: {', '.join(asks)}"
             status = "updates wait for a person"
-            items.append(entry(forge, group, title, url, [f"{REVIEW_EXCEPTION}: {title}"], status, description(rule)))
+            reason = f"{REVIEW_EXCEPTION}: {title}"
+            items.append(exception_entry(forge, found["repo"], group, url, name, title, reason, status, rule))
         for n, rule, short, waived in exception_rules(found["config"]) if AGE_EXCEPTIONS else []:
             name = rule_name(n, rule)
             if short:
                 policy = ", ".join(f"{days_text(days)} for {kind}" for kind, days in short)
                 title = f"{name}: minimumReleaseAge {rule['minimumReleaseAge']} (policy {policy})"
                 status = "age gate below policy"
-                items.append(entry(forge, group, title, url, [f"{AGE_EXCEPTION}: {title}"], status, description(rule)))
+                reason = f"{AGE_EXCEPTION}: {title}"
+                items.append(exception_entry(forge, found["repo"], group, url, name, title, reason, status, rule))
             if waived:
                 title = f"{name}: minimumReleaseAgeBehaviour timestamp-optional"
                 status = "age gate waived for releases without a date"
-                items.append(entry(forge, group, title, url, [f"{AGE_EXCEPTION}: {title}"], status, description(rule)))
+                reason = f"{AGE_EXCEPTION}: {title}"
+                items.append(exception_entry(forge, found["repo"], group, url, name, title, reason, status, rule))
     return items
 
 
@@ -1819,6 +1849,9 @@ def run():
     new_exceptions = exception_keys - set(state.get("exceptions_sent", []))
     exceptions_today = bool(exceptions) and (bool(new_exceptions) or due_every_fourth_monday(state, "exceptions"))
     due_exceptions = exceptions if exceptions_today else []
+    # The accepted ones go with the silent message when there is one.
+    due_accepted = [e for e in due_exceptions if e.get("accepted")] if INFO_URL else []
+    due_problems = [e for e in due_exceptions if e not in due_accepted]
 
     current = {key for entry in items for key in keys(entry)}
     sent_before = set(state.get("sent", []))
@@ -1830,9 +1863,9 @@ def run():
     if INFO_URL:
         problems = [entry for entry in items if not informational(entry)]
         messages = [
-            (problems + due_exceptions, problems, "need you", False),
+            (problems + due_problems, problems, "need you", False),
             (
-                [e for e in items if informational(e)] + due_holds,
+                [e for e in items if informational(e)] + due_holds + due_accepted,
                 [e for e in items if informational(e)],
                 "wait for you",
                 True,
@@ -1842,7 +1875,7 @@ def run():
         messages = [(items + due_holds + due_exceptions, items, "need you", False)]
     problems_new = [e for e in items if not informational(e) and new & set(keys(e))]
     reviewer_notes = review_requests(problems_new) if REVIEWER else []
-    any_sent = False
+    any_sent, exception_sends, exceptions_sent = False, [], set()
     for listed, part, phrase, silent in messages:
         part_keys = {key for entry in part for key in keys(entry)}
         holds_here = bool(holds_today) and any(entry in holds for entry in listed)
@@ -1852,7 +1885,7 @@ def run():
         what = "PR(s)" if all("updated" not in e and "status" not in e for e in listed) else "item(s)"
         fresh = sum(1 for entry in part if new & set(keys(entry)))
         if exceptions_here:
-            fresh += sum(1 for entry in due_exceptions if new_exceptions & set(keys(entry)))
+            fresh += sum(1 for entry in listed if entry in due_exceptions and new_exceptions & set(keys(entry)))
         if fresh:
             why = f", {fresh} new"
         elif reminder and part:
@@ -1887,18 +1920,25 @@ def run():
             if ok:
                 state["holds_last_sent"] = today
         if exceptions_here:
-            state["exceptions_pending"] = not ok
+            exception_sends.append(ok)
             if ok:
-                state["exceptions_last_sent"] = today
-                state["exceptions_sent"] = sorted(exception_keys)
+                exceptions_sent |= {key for e in listed if e in due_exceptions for key in keys(e)}
+    # The exceptions may be split over both messages: both delivered, or all of
+    # them again next run.
+    if exception_sends:
+        state["exceptions_pending"] = not all(exception_sends)
+        if all(exception_sends):
+            state["exceptions_last_sent"] = today
     if any_sent and delivered:
         sent = current
     # A rule that is gone leaves the sent keys, so it counts as new if it comes back.
-    state["exceptions_sent"] = sorted(set(state.get("exceptions_sent", [])) & exception_keys)
+    state["exceptions_sent"] = sorted((set(state.get("exceptions_sent", [])) | exceptions_sent) & exception_keys)
     if any_sent:
         state["last_sent"] = today
     holds_found = (f"Version hold: {e['title']}" for e in holds)
-    exceptions_found = (f"Config exception: {e['repo']}: {e['title']}" for e in exceptions)
+    exceptions_found = (
+        f"Config exception{' (accepted)' if e.get('accepted') else ''}: {e['repo']}: {e['title']}" for e in exceptions
+    )
     urls = (e["url"] for e in items)
     print(
         f"{len(items)} {'PR(s)' if all('updated' not in e and 'status' not in e for e in items) else 'item(s)'} "

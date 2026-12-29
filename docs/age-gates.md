@@ -142,3 +142,17 @@ automerge false, manual-review label".
 They are listed with the age gate exceptions, on the same schedule: all of
 them when one is new, then every fourth Monday. A rule the owner keeps on
 purpose stays listed every four weeks, so it gets looked at again.
+
+## Accepted exceptions (ACCEPTED_EXCEPTIONS)
+
+An exception the owner keeps on purpose is still an exception, but not a
+problem to be paged for. `ACCEPTED_EXCEPTIONS` names those rules as
+comma-separated `owner/repo:rule` references, the rule as the list names it
+(one of its names is enough for a rule with several), such as
+`owner/infra:custom.kodi-release`. An accepted rule keeps its schedule (all
+the exceptions when one is new, then every fourth Monday) and reads
+"..., accepted" in its status line, but with `NEEDS_YOU_INFO_URL` set it goes
+in that silent message, with the other entries that wait for you, instead of
+the problems'. Without `NEEDS_YOU_INFO_URL` there is no silent message, so it
+stays with the problems. When either message fails, all the exceptions are
+sent again on the next run.

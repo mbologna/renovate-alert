@@ -816,3 +816,80 @@ def test_manual_review_rules_and_age_exceptions_together(github_only, monkeypatc
     assert sent[0][0] == "Renovate: 2 item(s) need you, 2 new"
     assert "- y: reviewers\n  updates wait for a person (new)" in sent[0][1]
     assert "- x: minimumReleaseAge 1 day" in sent[0][1]
+
+
+def test_accepted_refs_parse_owner_repo_and_rule():
+    assert ny.accepted_refs(" owner/infra:custom.kodi-release ,owner/app:x,no-rule:, :y,plain") == {
+        ("owner/infra", "custom.kodi-release"),
+        ("owner/app", "x"),
+    }
+    assert ny.accepted_refs("") == set()
+
+
+def accepted_setup(fake, monkeypatch):
+    """Two exceptions in owner/app's config, the first one accepted."""
+    monkeypatch.setattr(ny, "AGE_EXCEPTIONS", True)
+    monkeypatch.setattr(ny, "MANUAL_REVIEW_RULES", True)
+    monkeypatch.setattr(ny, "ACCEPTED_EXCEPTIONS", {("owner/app", "custom.kodi-release")})
+    rules = [
+        {"description": "Kodi itself.", "matchDatasources": ["custom.kodi-release"], "automerge": False},
+        {"matchPackageNames": ["x"], "minimumReleaseAge": "1 day"},
+    ]
+    fake.routes[APP_CONFIG] = contents({"packageRules": rules})
+
+
+def test_accepted_exceptions_go_with_the_silent_message(github_only, monkeypatch, capsys):
+    fake, sent = github_only
+    accepted_setup(fake, monkeypatch)
+    monkeypatch.setattr(ny, "INFO_URL", "http://apprise.example/notify/info")
+    silent = []
+    monkeypatch.setattr(ny.report, "post_silent", lambda url, title, body: silent.append((title, body)) or True)
+    assert ny.run() == []
+    assert sent[0][0] == "Renovate: 1 item(s) need you, 1 new"
+    assert "- x: minimumReleaseAge 1 day" in sent[0][1]
+    assert "kodi" not in sent[0][1]
+    assert silent == [
+        (
+            "Renovate: 1 item(s) wait for you, 1 new",
+            "GitHub owner/app renovate.json\n"
+            "- custom.kodi-release: automerge false\n"
+            "  updates wait for a person, accepted (new)\n"
+            "  Kodi itself.\n"
+            "  https://github.com/owner/app/blob/main/renovate.json",
+        )
+    ]
+    assert "Config exception (accepted): owner/app renovate.json: custom.kodi-release" in capsys.readouterr().out
+    assert len(json.load(open(ny.STATE))["exceptions_sent"]) == 2
+    at(monkeypatch, TUESDAY.date() + dt.timedelta(days=1))
+    ny.run()
+    assert (len(sent), len(silent)) == (1, 1)  # lasting: not again until new or four weeks on
+    at(monkeypatch, TUESDAY.date() + dt.timedelta(days=34))  # four weeks on, a Monday
+    ny.run()
+    assert sent[1][0] == "Renovate: 1 item(s) need you (config exception reminder)"
+    assert silent[1][0] == "Renovate: 1 item(s) wait for you (config exception reminder)"
+
+
+def test_accepted_exceptions_stay_listed_without_a_silent_message(github_only, monkeypatch):
+    fake, sent = github_only
+    accepted_setup(fake, monkeypatch)
+    ny.run()
+    assert sent[0][0] == "Renovate: 2 item(s) need you, 2 new"
+    assert "  updates wait for a person, accepted (new)" in sent[0][1]
+
+
+def test_accepted_exceptions_undelivered_are_retried_with_the_rest(github_only, monkeypatch):
+    fake, sent = github_only
+    accepted_setup(fake, monkeypatch)
+    monkeypatch.setattr(ny, "INFO_URL", "http://apprise.example/notify/info")
+    silent = []
+    monkeypatch.setattr(ny.report, "post_silent", lambda url, title, body: False)
+    assert ny.run() == ["Apprise did not accept the needs-you message; it is retried next run."]
+    state = json.load(open(ny.STATE))
+    assert state["exceptions_pending"] is True
+    assert "exceptions_last_sent" not in state
+    assert len(state["exceptions_sent"]) == 1  # the problem's, delivered
+    monkeypatch.setattr(ny.report, "post_silent", lambda url, title, body: silent.append(title) or True)
+    at(monkeypatch, TUESDAY.date() + dt.timedelta(days=1))
+    ny.run()
+    assert silent == ["Renovate: 1 item(s) wait for you, 1 new"]
+    assert json.load(open(ny.STATE))["exceptions_pending"] is False
