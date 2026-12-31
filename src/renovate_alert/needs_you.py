@@ -905,6 +905,13 @@ def github_usage():
     The billing usage report lists every repository's minutes, public ones too (free, so not counted against
     the plan); the private ones are the owner's, archived ones included, as GITHUB_TOKEN lists them. A
     private repository deleted since its runs is no longer listed, so its minutes are missed.
+
+    GitHub keeps no history of a repository's visibility, so the rows are sorted by today's: a repository
+    made private since its runs counts minutes that were free, and one made public since misses minutes
+    that counted. In December 2026 the rows added up to 2398 of 2000, 650 of them free runs of a repository
+    made private two days later, while GitHub had counted 2001. What GitHub billed beyond the included
+    minutes is exact, so it decides: billed minutes mean the included ones are used up, and none caps the
+    rows' sum at the quota.
     """
     headers = github_headers()
     month = NOW.date().replace(day=1)
@@ -926,7 +933,14 @@ def github_usage():
             continue
         if row.get("repositoryName") in private:
             per_repo[row["repositoryName"]] = per_repo.get(row["repositoryName"], 0) + (row.get("quantity") or 0)
-    used = round(sum(per_repo.values()))
+    rows = round(sum(per_repo.values()))
+    billed = github_billed_minutes(month, headers)
+    if billed:
+        used = GITHUB_MINUTES_QUOTA + billed
+    elif billed == 0:
+        used = min(rows, GITHUB_MINUTES_QUOTA)
+    else:
+        used = rows
     title, reasons = minutes_check(
         "Actions minutes",
         used,
@@ -935,6 +949,10 @@ def github_usage():
         GITHUB_MINUTES_PROJECTED_WARN,
         GITHUB_MINUTES_PROJECT_AFTER_DAYS,
     )
+    if billed:
+        title += f", {billed} billed beyond the included minutes"
+    if used != rows:
+        title += f" (the private repositories' rows add up to {rows}; a change of visibility skews them)"
     top = sorted(per_repo.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
     if top:
         title += "; most: " + ", ".join(f"{name} {round(minutes)}" for name, minutes in top)
@@ -943,6 +961,26 @@ def github_usage():
         return []
     group = f"{GITHUB_OWNER} private repositories"
     return [entry("GitHub", group, title, "https://github.com/settings/billing/usage", reasons, "; ".join(reasons))]
+
+
+def github_billed_minutes(month, headers):
+    """The Actions minutes GitHub billed GITHUB_OWNER this month beyond the plan's included ones, from the
+    billing usage summary, or None when the summary can't be read (the rows' sum then stands alone)."""
+    url = f"{GITHUB_API}/users/{GITHUB_OWNER}/settings/billing/usage/summary?year={month.year}&month={month.month}"
+    try:
+        summary = fetch(url, headers)
+    except urllib.error.HTTPError as e:
+        if e.code not in (401, 403, 404):
+            raise
+        print(f"GitHub usage: the billing usage summary answered HTTP {e.code}, so billed minutes are unknown.")
+        return None
+    return round(
+        sum(
+            row.get("netQuantity") or 0
+            for row in summary.get("usageItems", [])
+            if row.get("product", "").lower() == "actions" and row.get("unitType", "").lower() == "minutes"
+        )
+    )
 
 
 def expiry_entry(forge, var, label, expires, url):

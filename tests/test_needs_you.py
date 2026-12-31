@@ -1277,6 +1277,12 @@ def test_switch_rejects_other_values(monkeypatch):
 
 GH_BILLING = f"{GH}/users/owner/settings/billing/usage?year=2026&month=11"
 GH_PRIVATE = f"{GH}/user/repos?visibility=private&affiliation=owner&per_page=100&page=1"
+GH_SUMMARY = f"{GH}/users/owner/settings/billing/usage/summary?year=2026&month=11"
+
+
+def billed(minutes, product="Actions", unit="minutes"):
+    """GitHub's billing usage summary, minutes billed beyond the included ones."""
+    return {"usageItems": [{"product": product, "sku": "actions_linux", "unitType": unit, "netQuantity": minutes}]}
 
 
 def actions(repo, minutes, product="actions", unit="Minutes"):
@@ -1291,6 +1297,7 @@ def github_usage(forges, monkeypatch):
     monkeypatch.setattr(ny, "GITHUB_USAGE", True)
     route_github(fake, [])
     fake.routes[GH_PRIVATE] = [{"name": "blog"}, {"name": "dots"}, {"name": "old"}]
+    fake.routes[GH_SUMMARY] = billed(0)
     return fake, sent
 
 
@@ -1358,6 +1365,54 @@ def test_github_minutes_not_projected_early_in_the_month(github_usage, monkeypat
     ny.run()
     assert sent == []
     assert "Actions minutes: 300 of 2000 used (15%); most: blog 300\n" in capsys.readouterr().out
+
+
+def test_github_billed_minutes_mean_the_included_ones_are_used_up(github_usage, capsys):
+    fake, sent = github_usage
+    # A repository made public since its runs: its minutes counted, but its rows look free.
+    fake.routes[GH_BILLING] = {"usageItems": [actions("blog", 1748), actions("now-public", 253)]}
+    fake.routes[GH_SUMMARY] = {
+        "usageItems": [
+            billed(1)["usageItems"][0],
+            {"product": "Actions", "unitType": "gigabyte-hours", "netQuantity": 0.5},  # storage, not minutes
+            {"product": "Git LFS", "unitType": "minutes", "netQuantity": 7},
+        ]
+    }
+    ny.run()
+    assert (
+        "Actions minutes: 2001 of 2000 used (100%), 6291 projected by month end (315%), 1 billed beyond the"
+        " included minutes (the private repositories' rows add up to 1748; a change of visibility skews them);"
+        " most: blog 1748\n"
+    ) in capsys.readouterr().out
+    assert "Actions minutes over 75%; Actions minutes projected over 100% (new)" in sent[0][1]
+
+
+def test_github_minutes_not_billed_stay_within_the_quota(github_usage, capsys):
+    fake, sent = github_usage
+    # A repository made private since its runs: they were free, but its rows count.
+    fake.routes[GH_BILLING] = {"usageItems": [actions("blog", 1748), actions("dots", 650)]}
+    ny.run()
+    assert (
+        "Actions minutes: 2000 of 2000 used (100%), 6288 projected by month end (314%) (the private"
+        " repositories' rows add up to 2398; a change of visibility skews them); most: blog 1748, dots 650\n"
+    ) in capsys.readouterr().out
+
+
+def test_github_minutes_without_the_summary_are_the_rows(github_usage, capsys):
+    fake, sent = github_usage
+    fake.routes[GH_BILLING] = {"usageItems": [actions("blog", 2398)]}
+    fake.routes[GH_SUMMARY] = 404
+    ny.run()
+    out = capsys.readouterr().out
+    assert "the billing usage summary answered HTTP 404, so billed minutes are unknown" in out
+    assert "Actions minutes: 2398 of 2000 used (120%)" in out
+
+
+def test_github_minutes_summary_errors_keep_the_last_read(github_usage):
+    fake, sent = github_usage
+    fake.routes[GH_BILLING] = {"usageItems": [actions("blog", 1600)]}
+    fake.routes[GH_SUMMARY] = 500
+    assert ny.run() == ["GitHub usage could not be read (HTTP Error 500: error); its entries are as of the last check."]
 
 
 def test_github_usage_needs_plan_read(github_usage, capsys):
