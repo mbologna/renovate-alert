@@ -27,11 +27,14 @@ silent message of their own, and APPRISE_URL gets the problems only. With
 NEEDS_YOU_REVIEWER set, a PR listed as a problem gets that login as a reviewer.
 
 With REBASE_RED_PR_HOURS set, a Renovate PR whose CI has stayed red that many
-hours, or an automerge PR listed because it didn't merge, first gets Renovate's
-rebase checkbox ticked, once per PR ever: a branch behind a main that already
-has the fix, or a lock file resolved before its wheels were out, clears with
-nothing more. The PR stays off the list for that run, as Renovate is about to
-replace its head; the new head's CI starts the RED_PR_HOURS count again.
+hours, or an automerge PR listed because it didn't merge and that has a merge
+conflict, first gets Renovate's rebase checkbox ticked, once per PR ever: a
+branch behind a main that already has the fix, or a lock file resolved before
+its wheels were out, clears with nothing more. A green PR without a conflict is
+listed but never rebased: a rebase can't unblock it (an automerge schedule, a
+branch rule) and only costs a CI run. The PR stays off the list for that run,
+as Renovate is about to replace its head; the new head's CI starts the
+RED_PR_HOURS count again.
 
 The message goes out when something new appears, and again every Monday as a
 reminder while the list is not empty. Only the Monday one lists everything:
@@ -110,9 +113,12 @@ INFO_URL = os.environ.get("NEEDS_YOU_INFO_URL", "")
 # automerge that never happened). Empty: nobody is asked.
 REVIEWER = os.environ.get("NEEDS_YOU_REVIEWER", "")
 # A Renovate PR whose CI has stayed red this many hours, or an automerge PR
-# listed as not merged, gets Renovate's rebase checkbox ticked, once per PR.
-# 0: off.
+# listed as not merged that has a merge conflict, gets Renovate's rebase
+# checkbox ticked, once per PR. A green PR without a conflict never is. 0: off.
 REBASE_RED_PR_HOURS = int(os.environ.get("REBASE_RED_PR_HOURS") or 0)
+# The merge states that mean a merge conflict: GitHub's mergeable_state and
+# GitLab's detailed_merge_status (gitlab() also maps has_conflicts to it).
+CONFLICT_STATES = {"dirty", "conflict"}
 # A failed lookup on a Dependency Dashboard is listed once the dashboard has
 # shown it this many hours: a registry that misses one run (a timeout, a rate
 # limit) is looked up again on the next, which clears the warning. 0: at once.
@@ -402,14 +408,17 @@ def item(forge, repo, title, url, labels, created, body, failed, merge_state="",
     return entry | {"reasons": reasons, "note": note}
 
 
-def renovate_pr(found, forge, repo, number, url, body, failed, red_since):
+def renovate_pr(found, forge, repo, number, url, body, failed, red_since, merge_state=""):
     """A reader's record of an open Renovate PR: its list entry (a stub without reasons when it isn't listed)
     with what a rebase request needs under "_pr", which run() takes out before anything else sees the entry.
 
-    red_since: when its CI went red, or its creation where the forge gives no time.
+    red_since: when its CI went red, or its creation where the forge gives no time. merge_state: the forge's
+    word on merging it. An automerge PR listed as not merged is due a rebase only with a merge conflict: when
+    it is green and mergeable, something else holds it (Renovate's schedule, a branch rule), which a rebase
+    can't change.
     """
     red = bool(failed) and hours_since(red_since) >= REBASE_RED_PR_HOURS
-    stuck = found is not None and NOT_AUTOMERGED in found["reasons"]
+    stuck = found is not None and NOT_AUTOMERGED in found["reasons"] and merge_state in CONFLICT_STATES
     pr = {"forge": forge, "repo": repo, "number": number, "url": url, "body": body or "", "due": red or stuck}
     return (found or {"url": url, "reasons": []}) | {"_pr": pr}
 
@@ -649,8 +658,8 @@ def github():
             STUCK_AUTOMERGE_DAYS,
             since,
         )
-        url, created = pr["html_url"], pr["created_at"]
-        items.append(renovate_pr(found, "GitHub", repo, pr["number"], url, pr["body"], failed, since or created))
+        url, created, state = pr["html_url"], pr["created_at"], pull.get("mergeable_state", "")
+        items.append(renovate_pr(found, "GitHub", repo, pr["number"], url, pr["body"], failed, since or created, state))
     return items + github_others(headers) + github_dashboards(headers)
 
 
@@ -714,7 +723,8 @@ def gitlab():
             since,
         )
         url, body, created = mr["web_url"], mr["description"], mr["created_at"]
-        items.append(renovate_pr(found, "GitLab", repo, mr["iid"], url, body, failed, since or created))
+        state = "conflict" if single.get("has_conflicts") else single.get("detailed_merge_status", "")
+        items.append(renovate_pr(found, "GitLab", repo, mr["iid"], url, body, failed, since or created, state))
     return items
 
 

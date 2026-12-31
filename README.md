@@ -76,7 +76,8 @@ every entry; on other days the new ones come in full and the rest as a count
 ("2 older entries still open"). A dashboard problem that several repositories
 share is one entry naming them, without Renovate's "⚠️ WARN:" and "See debug
 logs for more information". With `REBASE_RED_PR_HOURS`, a red
-or unmerged Renovate PR first gets one rebase, by ticking Renovate's checkbox.
+Renovate PR, or an unmerged one with a merge conflict, first gets one rebase, by
+ticking Renovate's checkbox; a green, mergeable PR never does.
 
 ## One report
 
@@ -163,7 +164,7 @@ Every variable the code reads:
 | `DASHBOARD_WARNING_HOURS` | `24` | Hours a GitHub or GitLab dashboard must show a failed lookup (the "failed to look up" warning, or the "Package lookup failures" Repository Problem) before it is listed; one that clears and comes back starts again; `0`: at once |
 | `NEEDS_YOU_INFO_URL` | (unset) | Where the entries that aren't problems go, silently (manual review, others' PRs, version holds); unset: the one message |
 | `NEEDS_YOU_REVIEWER` | (unset) | Login asked to review each PR newly listed as a problem |
-| `REBASE_RED_PR_HOURS` | `0` | Hours a Renovate PR's CI must stay red (or an automerge PR stay unmerged, as listed) before its rebase checkbox is ticked, once per PR; `0`: off |
+| `REBASE_RED_PR_HOURS` | `0` | Hours a Renovate PR's CI must stay red before its rebase checkbox is ticked, once per PR; an automerge PR listed as unmerged gets it only with a merge conflict, never when green and mergeable; `0`: off |
 | `NEEDS_YOU_STATE_FILE` | `needs-you-state.json` | State file of this check, in `STATE_DIR` |
 | **Open issues** | | |
 | `OPEN_ISSUES` | `off` | `on`: every Monday, list the open issues on the forges the needs-you check reads |

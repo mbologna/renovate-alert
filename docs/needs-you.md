@@ -112,9 +112,13 @@ were out (uv's `exclude-newer`). With `REBASE_RED_PR_HOURS` above 0 (default 0:
 off), renovate-alert ticks Renovate's rebase checkbox for you, on GitHub,
 GitLab and Forgejo, on a Renovate PR whose head commit has been red that many
 hours (counted as for `RED_PR_HOURS`), and on an automerge PR listed because it
-didn't merge. It edits the PR body (an MR's description on GitLab), replacing
-the first `- [ ] <!-- rebase-check -->` with `- [x] <!-- rebase-check -->`, and
-Renovate rebases the branch on its next visit. A PR whose body has no unticked
+didn't merge that has a merge conflict (GitHub's merge state `dirty`, GitLab's
+`conflict`). A green PR that the forge can merge is listed but never rebased:
+what holds it is Renovate's automerge schedule or a branch rule, which a rebase
+doesn't change, and the force-push would only cost a CI run. It edits the PR
+body (an MR's description on GitLab), replacing the first
+`- [ ] <!-- rebase-check -->` with `- [x] <!-- rebase-check -->`, and Renovate
+rebases the branch on its next visit. A PR whose body has no unticked
 checkbox, ticked already or without one, is left alone.
 
 Each PR is asked once, ever: `rebase_requested` in the state file keeps the

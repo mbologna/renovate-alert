@@ -1587,7 +1587,9 @@ def test_rebase_ticks_the_box_once_and_holds_the_pr_for_the_run(rebases, monkeyp
     )
     for n in (1, 2, 4):
         fake.routes[f"{GH}/repos/owner/app/pulls/{n}"] = by_method({"head": {"sha": f"sha{n}"}}, {})
-    route_gitlab(fake, [gitlab_mr(5, labels=automerge, days=10) | {"description": RENOVATE_BODY}])
+    # Unmerged with a merge conflict: rebased.
+    conflicted = {"description": RENOVATE_BODY, "detailed_merge_status": "conflict"}
+    route_gitlab(fake, [gitlab_mr(5, labels=automerge, days=10) | conflicted])
     fake.routes[f"{GL}/projects/owner%2Fapp/merge_requests/5"] = {}
     route_forgejo(
         fake,
@@ -1633,6 +1635,42 @@ def test_rebase_ticks_the_box_once_and_holds_the_pr_for_the_run(rebases, monkeyp
     assert "update traefik 7\n  CI failed: lint" in body
 
 
+def test_rebase_leaves_green_unmerged_prs_alone_unless_conflicted(rebases, monkeypatch, capsys):
+    """2026-12-30: green, mergeable automerge PRs held by Renovate's schedule were rebased for nothing."""
+    fake, sent = rebases
+    only(monkeypatch, "GitHub", "GitLab")
+    prs = [github_pr(n, days=10, body=RENOVATE_BODY) for n in (1, 2, 3)]
+    route_github(fake, prs)
+    fake.routes[f"{GH}/repos/owner/app/pulls/1"] = {"head": {"sha": "sha1"}, "mergeable_state": "clean"}
+    fake.routes[f"{GH}/repos/owner/app/pulls/2"] = {"head": {"sha": "sha2"}, "mergeable_state": "blocked"}
+    fake.routes[f"{GH}/repos/owner/app/pulls/3"] = by_method({"head": {"sha": "sha3"}, "mergeable_state": "dirty"}, {})
+    automerge = ("dependencies", "automerge")
+    mrs = [
+        gitlab_mr(5, labels=automerge, days=10, body=RENOVATE_BODY) | {"detailed_merge_status": "mergeable"},
+        gitlab_mr(6, labels=automerge, days=10, body=RENOVATE_BODY) | {"detailed_merge_status": "conflict"},
+    ]
+    route_gitlab(fake, mrs)
+    fake.routes[f"{GL}/projects/owner%2Fapp/merge_requests/6"] = {}
+    assert ny.run() == []
+    # Only the conflicted ones are rebased.
+    assert writes(fake) == [
+        ("PATCH", f"{GH}/repos/owner/app/pulls/3", {"body": TICKED_BODY}),
+        ("PUT", f"{GL}/projects/owner%2Fapp/merge_requests/6", {"description": TICKED_BODY}),
+    ]
+    # The green ones are still listed as not merged.
+    title, body = sent[0]
+    assert title == "Renovate: 3 PR(s) need you, 3 new"
+    assert "update thing 1\n  automerge didn't merge" in body
+    assert "update thing 2\n  automerge didn't merge" in body
+    assert "update python 5\n  automerge didn't merge" in body
+    assert "thing 3" not in body
+    assert "python 6" not in body
+    assert set(json.load(open(ny.STATE))["rebase_requested"]) == {
+        "https://github.com/owner/app/pull/3",
+        "https://gitlab.example/owner/app/-/merge_requests/6",
+    }
+
+
 def test_rebase_skips_a_pr_without_an_unticked_box(rebases, monkeypatch):
     fake, sent = rebases
     only(monkeypatch, "GitHub")
@@ -1652,7 +1690,8 @@ def test_rebase_refused_is_noted_and_the_pr_listed(rebases, monkeypatch, capsys)
     only(monkeypatch, "GitHub", "GitLab")
     route_github(fake, [github_pr(1, body=RENOVATE_BODY)], checks={1: [failure("lint", 30)]})
     fake.routes[f"{GH}/repos/owner/app/pulls/1"] = by_method({"head": {"sha": "sha1"}}, 403)
-    route_gitlab(fake, [gitlab_mr(5, labels=("automerge",), days=10) | {"description": RENOVATE_BODY}])
+    conflicted = {"description": RENOVATE_BODY, "has_conflicts": True}
+    route_gitlab(fake, [gitlab_mr(5, labels=("automerge",), days=10) | conflicted])
     fake.routes[f"{GL}/projects/owner%2Fapp/merge_requests/5"] = urllib.error.URLError("refused")
     assert ny.run() == []
     out = capsys.readouterr().out
