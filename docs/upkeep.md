@@ -69,6 +69,19 @@ the `user` scope. It skips, sending nothing, when the report answers HTTP 401,
 <code>; GITHUB_TOKEN needs the account's Plan read permission (fine-grained) or
 the user scope (classic).`
 
+GitHub keeps no history of a repository's visibility, so the rows follow
+today's: a repository made private since its runs counts minutes that were
+free, and one made public since misses minutes that counted. In December 2026
+the rows added up to 2398 of 2000 (650 of them free runs of a repository made
+private two days later), while GitHub had counted 2001. The billing usage
+summary (`GET /users/{owner}/settings/billing/usage/summary?year=&month=`)
+gives what GitHub billed beyond the included minutes (`netQuantity` of the
+Actions minutes rows), which is exact, so it decides. Billed minutes mean the
+included ones are used up, and the check reports the quota plus the billed
+minutes. With nothing billed, the rows' sum is capped at the quota. When the
+two differ, the line gives the rows' own sum. If the summary answers HTTP 401,
+403 or 404, the rows' sum stands alone.
+
 ## Token expiry
 
 `TOKEN_EXPIRY=on` lists `GITHUB_TOKEN` and `GITLAB_TOKEN` when they expire
